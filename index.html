@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>Margin</title>
+<meta name="description" content="A free reader for PDF, EPUB, manga and comics on your phone and computer. Highlight, pin notes, track your reading and find free books.">
+<meta name="theme-color" content="#ffffff">
+<meta name="color-scheme" content="light dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Margin">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="preload" href="fonts/schibstedgrotesk-normal-400-900-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="fonts/fonts.css">
+<link rel="stylesheet" href="css/app.css">
+<script>
+  // Set the colour mode before first paint so there is no flash.
+  try {
+    var s = JSON.parse(localStorage.getItem('margin-theme') || '"system"');
+    var d = s === 'dark' || (s === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.dataset.mode = d ? 'dark' : 'light';
+  } catch (e) {}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<div id="reader" class="reader-root"></div>
+<noscript><p style="padding:24px;font:16px system-ui">Margin needs JavaScript to open your books.</p></noscript>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
