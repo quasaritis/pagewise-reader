@@ -40,11 +40,53 @@ async function getJSON(url, signal) {
 /* ---------- each catalogue, normalised to one shape ---------- */
 // { key, title, author, cover, year, source, sourceLabel, info, get: async () => ({ url, name }) }
 
+// Project Gutenberg's own catalogue feed (OPDS): fast, and readable straight from the browser.
+async function searchGutenbergFeed(q, topic, signal) {
+  const params = new URLSearchParams({ sort_order: 'downloads' });
+  if (q || topic) params.set('query', q || topic);
+  const url = `https://www.gutenberg.org/ebooks/search.opds/?${params}`;
+  let xml = cache.get(url);
+  if (!xml) {
+    const timer = new AbortController();
+    const stop = () => timer.abort();
+    signal?.addEventListener('abort', stop);
+    const t = setTimeout(stop, 9000);
+    try {
+      const r = await fetch(url, { signal: timer.signal });
+      if (!r.ok) throw new Error(r.status);
+      xml = await r.text();
+    } finally { clearTimeout(t); signal?.removeEventListener('abort', stop); }
+    cache.set(url, xml);
+  }
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  if (doc.querySelector('parsererror')) throw new Error('Unreadable catalogue');
+  return [...doc.getElementsByTagName('entry')].map((e) => {
+    const id = (e.getElementsByTagName('id')[0]?.textContent || '').match(/\/ebooks\/(\d+)\.opds$/)?.[1];
+    if (!id) return null; // subject and shelf headings, not books
+    return {
+      key: `pg-${id}`,
+      title: e.getElementsByTagName('title')[0]?.textContent?.trim() || 'Untitled',
+      author: e.getElementsByTagName('content')[0]?.textContent?.trim() || '',
+      cover: `https://www.gutenberg.org/cache/epub/${id}/pg${id}.cover.medium.jpg`,
+      info: '',
+      source: 'gutenberg',
+      sourceLabel: 'Project Gutenberg',
+      page: `https://www.gutenberg.org/ebooks/${id}`,
+      get: async () => ({ url: `https://www.gutenberg.org/ebooks/${id}.epub3.images`, name: `${id}.epub` }),
+    };
+  }).filter(Boolean);
+}
+
 async function searchGutenberg(q, topic, signal) {
+  try {
+    return await searchGutenbergFeed(q, topic, signal);
+  } catch (e) {
+    if (signal?.aborted) throw e;
+  }
+  // Fallback: Gutendex, a slower third-party index of the same catalogue.
   const params = new URLSearchParams();
   if (q) params.set('search', q);
   if (topic) params.set('topic', topic);
-  params.set('mime_type', 'application/epub');
   const data = await getJSON(`https://gutendex.com/books/?${params}`, signal);
   return (data.results || []).map((b) => {
     const f = b.formats || {};
@@ -65,12 +107,15 @@ async function searchGutenberg(q, topic, signal) {
 
 async function iaFile(id) {
   const meta = await getJSON(`https://archive.org/metadata/${encodeURIComponent(id)}`);
-  const files = meta.files || [];
-  const pick = files.find((f) => /\.epub$/i.test(f.name) && !/_encrypted/i.test(f.name))
-    || files.find((f) => f.format === 'Text PDF')
-    || files.find((f) => /\.pdf$/i.test(f.name) && !/_encrypted/i.test(f.name))
-    || files.find((f) => /\.(cbz|cbr)$/i.test(f.name));
+  const files = (meta.files || []).filter((f) => !/_encrypted|_lcp/i.test(f.name));
+  const smallest = (list) => list.sort((a, b) => (+a.size || Infinity) - (+b.size || Infinity))[0];
+  const pick = smallest(files.filter((f) => /\.epub$/i.test(f.name)))
+    || smallest(files.filter((f) => f.format === 'Text PDF'))
+    || smallest(files.filter((f) => /\.pdf$/i.test(f.name)))
+    || smallest(files.filter((f) => /\.(cbz|cbr)$/i.test(f.name)));
   if (!pick) throw new Error('This item has no free download.');
+  const mb = Math.round((+pick.size || 0) / 1048576);
+  if (mb > 115) throw new Error(`This scan is ${mb} MB, too big to add here. Open it on archive.org instead.`);
   if (meta.metadata?.['access-restricted-item'] === 'true' || /lending/i.test(meta.metadata?.collection || '')) throw new Error('This book can only be borrowed, not downloaded.');
   return { url: `https://archive.org/download/${encodeURIComponent(id)}/${pick.name.split('/').map(encodeURIComponent).join('/')}`, name: pick.name.split('/').pop() };
 }

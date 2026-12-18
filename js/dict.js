@@ -112,9 +112,12 @@ async function translate(word, from, to) {
   if (!data) return null;
   const seen = new Set();
   const out = [];
+  const latinTarget = ['es', 'fr', 'de', 'en'].includes(to);
   const push = (t) => {
     t = String(t || '').replace(/\s+/g, ' ').trim().replace(/[.।]+$/, '');
     if (!t || /MYMEMORY|QUERY LENGTH|INVALID/i.test(t)) return;
+    if (!latinTarget && /[A-Za-z]/.test(t)) return; // half-translated or stray English
+    if (t.split(' ').length > 4) return; // a sentence, not a meaning
     const k = t.toLowerCase();
     if (k === word.toLowerCase() || seen.has(k) || t.length > 60) return;
     seen.add(k);
@@ -122,7 +125,8 @@ async function translate(word, from, to) {
   };
   push(data.responseData?.translatedText);
   for (const m of (data.matches || []).sort((a, b) => (b.match || 0) - (a.match || 0))) {
-    if ((m.match || 0) < 0.7) continue;
+    // Only alternatives stored for exactly this word; fuzzy memory matches are often unrelated.
+    if ((m.match || 0) < 0.85 || String(m.segment || '').trim().toLowerCase() !== word.toLowerCase()) continue;
     push(m.translation);
     if (out.length >= 3) break;
   }
@@ -130,7 +134,7 @@ async function translate(word, from, to) {
 }
 
 const mem = new Map();
-const keyFor = (w, lang) => `dict:${lang}:${w.toLowerCase()}`;
+const keyFor = (w, lang) => `dict2:${lang}:${w.toLowerCase()}`; // bump to drop meanings cached by older filters
 
 export async function cachedMeaning(word, lang) {
   const k = keyFor(word, lang);

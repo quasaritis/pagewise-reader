@@ -374,7 +374,7 @@ export async function ensureBookFile(book, onProgress = () => {}) {
 export async function fetchBook(url, onProgress = () => {}) {
   const attempt = async (u, viaProxy) => {
     const res = await fetch(u, viaProxy ? { headers: { apikey: SUPABASE_KEY } } : {});
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) throw new Error(res.status === 413 ? 'This file is too big to download here (over 120 MB).' : res.status === 404 ? 'The library no longer has this file.' : `The library answered ${res.status}. Try again later.`);
     const total = Number(res.headers.get('content-length') || 0);
     if (!res.body?.getReader) return res.blob();
     const reader = res.body.getReader();
