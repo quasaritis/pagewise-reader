@@ -79,7 +79,7 @@ export async function renderLibrary(root, nav) {
 function emptyState() {
   return `<section class="empty">
     <div>
-      <h2>Your shelf is <span class="stroke">empty</span>. Let’s fill it.</h2>
+      <h2>Your shelf is <span class="nw"><span class="stroke">empty</span>.</span> Let’s fill it.</h2>
       <p>Add a PDF, an EPUB, a comic or a folder of manga pages. Everything opens right here, on your phone or computer, and stays private on your device.</p>
       <div class="row">
         <button class="btn solid" data-import="file">${icon('upload')}Add books</button>
