@@ -44,6 +44,8 @@ Supabase project `pagewise-reader`. The Edge Function sources are in `supabase/f
 - The signed APK is the file `Margin.apk` at the root of this repository, so Vercel serves it with the site.
 - To sign builds automatically, add the repository secrets `ANDROID_KEYSTORE_B64` and `ANDROID_KEYSTORE_PASSWORD`; the workflow then publishes each build on the Releases page too. Without them it leaves an unsigned build in a draft release. Keep the same key forever: a different key means phones cannot update the app over the old one.
 - `.well-known/assetlinks.json` holds the key's SHA-256 fingerprint; it is what lets Android show the site without the browser bar.
+- Share → Margin: PDFs, EPUBs and comics shared from WhatsApp, Files or Drive open straight in the reader (web `share_target` in `manifest.webmanifest`, caught by `sw.js`; the app declares the same target in `AndroidManifest.xml`).
+- The Back button closes the open panel or word card first, then the book, then the app.
 - iPhone: open the site in Safari → Share → Add to Home Screen. (An App Store app needs a paid Apple developer account.)
 
 ## Deploys

@@ -24,6 +24,47 @@ export function toast(message, { action, onAction, duration = 3800, tone = '' } 
   return close;
 }
 
+/* ---------- the Back button (Android, browser) closes the top overlay first ---------- */
+// Each open overlay (sheet, word card) owns one history entry, so Back closes it instead of leaving the page.
+const overlays = [];
+let backPending = null;
+const popOnce = () => new Promise((resolve) => addEventListener('popstate', () => resolve(), { once: true }));
+export function trackOverlay(close) {
+  const depth = (history.state?.ovDepth || 0) + 1;
+  history.pushState({ ...(history.state || {}), ovDepth: depth }, '');
+  const o = { close, depth };
+  overlays.push(o);
+  // Call when the overlay closes by itself: drops its history entry.
+  return () => {
+    const i = overlays.indexOf(o);
+    if (i < 0) return;
+    overlays.splice(i, 1);
+    if (history.state?.ovDepth === depth) {
+      backPending = popOnce().finally(() => { backPending = null; });
+      history.back();
+    }
+  };
+}
+addEventListener('popstate', () => {
+  const d = history.state?.ovDepth || 0;
+  for (const o of [...overlays].reverse()) {
+    if (o.depth > d) { overlays.splice(overlays.indexOf(o), 1); o.close(); }
+  }
+});
+// The page changed under the overlays (Back past them, or a link): close them, leave history alone.
+export function forgetOverlays() {
+  const list = overlays.splice(0);
+  list.reverse().forEach((o) => o.close());
+}
+// Close every overlay and drop their history entries, then resolve. Run before navigating.
+export async function dropOverlays() {
+  if (backPending) await backPending;
+  const list = overlays.splice(0);
+  list.reverse().forEach((o) => o.close());
+  const depth = history.state?.ovDepth || 0;
+  if (depth) { const done = popOnce(); history.go(-depth); await done; }
+}
+
 /* ---------- sheets: bottom sheet on phones, centred card on wide screens ---------- */
 const openSheets = [];
 export function sheet({ title = '', body = '', className = '', onClose, wide = false } = {}) {
@@ -42,9 +83,11 @@ export function sheet({ title = '', body = '', className = '', onClose, wide = f
   const prevFocus = document.activeElement;
   requestAnimationFrame(() => { root.classList.add('open'); panel.focus({ preventScroll: true }); });
   let closed = false;
+  let release = null;
   const close = () => {
     if (closed) return;
     closed = true;
+    release?.();
     root.classList.remove('open');
     root.classList.add('closing');
     const i = openSheets.indexOf(api);
@@ -58,6 +101,7 @@ export function sheet({ title = '', body = '', className = '', onClose, wide = f
   dragToDismiss(panel, close);
   const api = { root, body: bodyEl, panel, close };
   openSheets.push(api);
+  release = trackOverlay(close);
   return api;
 }
 export const closeTopSheet = () => { const s = openSheets[openSheets.length - 1]; if (s) { s.close(); return true; } return false; };
@@ -66,22 +110,29 @@ export const closeTopSheet = () => { const s = openSheets[openSheets.length - 1]
 function dragToDismiss(panel, close) {
   const grip = panel.querySelector('.sheet-grip');
   const head = panel.querySelector('.sheet-head');
-  let y0 = null, t0 = 0, dy = 0, id = null;
+  let y0 = null, t0 = 0, dy = 0, id = null, dragging = false;
   const down = (e) => {
     if (matchMedia('(min-width: 760px)').matches || id !== null) return;
-    id = e.pointerId; y0 = e.clientY; t0 = performance.now(); dy = 0;
-    panel.setPointerCapture(e.pointerId);
-    panel.style.transition = 'none';
+    if (e.target.closest('button, a, input, select, textarea')) return; // a tap on the close button stays a tap
+    id = e.pointerId; y0 = e.clientY; t0 = performance.now(); dy = 0; dragging = false;
   };
   const move = (e) => {
     if (e.pointerId !== id) return;
     dy = e.clientY - y0;
+    if (!dragging) {
+      if (Math.abs(dy) < 6) return;
+      dragging = true;
+      panel.setPointerCapture(e.pointerId);
+      panel.style.transition = 'none';
+    }
     const d = dy < 0 ? dy * 0.2 : dy;
     panel.style.transform = `translateY(${d}px)`;
   };
   const up = (e) => {
     if (e.pointerId !== id) return;
     id = null;
+    if (!dragging) return;
+    dragging = false;
     panel.style.transition = '';
     const v = dy / Math.max(1, performance.now() - t0);
     if (dy > 120 || v > 0.5) { panel.style.transform = 'translateY(100%)'; close(); } else panel.style.transform = '';
