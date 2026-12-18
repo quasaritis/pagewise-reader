@@ -33,7 +33,8 @@ android {
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig System.getenv('KEYSTORE_FILE') ? signingConfigs.release : signingConfigs.debug
+            // Without a key the build is left unsigned, to be signed elsewhere.
+            signingConfig System.getenv('KEYSTORE_FILE') ? signingConfigs.release : null
         }
     }
 
