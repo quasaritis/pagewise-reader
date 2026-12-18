@@ -54,6 +54,7 @@ export async function renderProfile(root, nav, username, tab = 'diary') {
       </div>
       <div class="pf-acts">
         ${mine ? `<button class="btn ghost sm" data-edit>${icon('edit')}Edit profile</button><a class="btn ghost sm" href="#settings">${icon('gear')}Settings</a>` : ''}
+        ${p.instagram ? `<a class="btn ghost sm" href="https://www.instagram.com/${encodeURIComponent(p.instagram)}/" target="_blank" rel="noopener noreferrer me">${icon('instagram')}@${esc(p.instagram)}</a>` : mine ? `<button class="btn ghost sm" data-edit data-focus="instagram">${icon('instagram')}Add Instagram</button>` : ''}
         <button class="btn ghost sm" data-share>${icon('share')}Share</button>
         ${!mine && state.user ? `<button class="btn ghost sm" data-report aria-label="Report this profile">${icon('flag')}</button>` : ''}
       </div>
@@ -103,7 +104,8 @@ export async function renderProfile(root, nav, username, tab = 'diary') {
   s.addEventListener('click', async (e) => {
     const k = e.target.closest('[data-tab-k]')?.dataset.tabK;
     if (k) { drawTab(k); return; }
-    if (e.target.closest('[data-edit]')) { editProfile(p, () => renderProfile(root, nav, username, tab)); return; }
+    const ed = e.target.closest('[data-edit]');
+    if (ed) { editProfile(p, () => renderProfile(root, nav, username, tab), ed.dataset.focus); return; }
     const rev = e.target.closest('[data-reveal]');
     if (rev) { rev.closest('[data-spoiler]').classList.add('shown'); rev.remove(); return; }
     if (e.target.closest('[data-share]')) {
@@ -174,7 +176,7 @@ function shelfRows(rows) {
 }
 
 /* ---------------- edit your profile ---------------- */
-async function editProfile(p, done) {
+async function editProfile(p, done, focus) {
   const shelf = await loadMyShelf().catch(() => new Map());
   const readIds = [...shelf.values()].filter((r) => r.status === 'read' || r.liked || r.rating).map((r) => r.work_id);
   await getWorks(readIds.slice(0, 60)).catch(() => {});
@@ -185,6 +187,7 @@ async function editProfile(p, done) {
       <label class="field"><span>Name</span><input name="display_name" maxlength="50" value="${esc(p.display_name || '')}" autocomplete="name"></label>
       <label class="field"><span>Username</span><input name="username" maxlength="20" value="${esc(p.username)}" autocapitalize="none" autocomplete="username" spellcheck="false" pattern="[a-z0-9_]{3,20}"><small class="muted">Your page is at #u/<b data-un>${esc(p.username)}</b>. 3 to 20 lowercase letters, numbers or _.</small></label>
       <label class="field"><span>About you</span><textarea name="bio" rows="3" maxlength="300" placeholder="What do you like to read?">${esc(p.bio || '')}</textarea></label>
+      <label class="field"><span>Instagram</span><input name="instagram" maxlength="60" value="${esc(p.instagram || '')}" placeholder="your.username or a profile link" autocapitalize="none" spellcheck="false" inputmode="url"><small class="muted">Shown on your profile as a button that opens your Instagram.</small></label>
       <label class="switch"><input type="checkbox" name="is_public" ${p.is_public ? 'checked' : ''}><span>Public profile: anyone can see your diary, ratings and reviews. Turn it off to keep them to yourself. Highlights and notes are always private.</span></label>
       <fieldset class="fav-pick"><legend>Favourite books <span class="muted small" data-favn></span></legend>
         ${pool.length ? `<div class="fav-grid">${pool.map((w) => `<button type="button" class="fav-opt" data-fav="${esc(w.id)}" aria-pressed="${favs.includes(w.id)}" title="${esc(w.title)}">${workCover(w)}<span>${esc(w.title)}</span></button>`).join('')}</div>`
@@ -194,6 +197,7 @@ async function editProfile(p, done) {
       <div class="row-end"><button type="submit" class="btn solid">Save profile</button></div>
     </form>` });
   const f = s.body.querySelector('form');
+  if (focus && f[focus]) setTimeout(() => f[focus].focus(), 260);
   const err = f.querySelector('.form-error');
   const favN = f.querySelector('[data-favn]');
   const showN = () => { if (favN) favN.textContent = `${favs.length} of 4`; };
@@ -217,10 +221,14 @@ async function editProfile(p, done) {
     err.hidden = true;
     const username = f.username.value.trim();
     if (!/^[a-z0-9_]{3,20}$/.test(username)) { err.textContent = 'Usernames are 3 to 20 lowercase letters, numbers or _.'; err.hidden = false; f.username.focus(); return; }
+    // Accept @name, name or a full instagram.com link.
+    const igRaw = f.instagram.value.trim();
+    const instagram = (igRaw.match(/instagram\.com\/([A-Za-z0-9._]{1,30})/i)?.[1] || igRaw.replace(/^@/, '')).trim();
+    if (instagram && !/^[A-Za-z0-9._]{1,30}$/.test(instagram)) { err.textContent = 'That Instagram username does not look right. Use only letters, numbers, . and _.'; err.hidden = false; f.instagram.focus(); return; }
     const btn = f.querySelector('[type=submit]');
     btn.disabled = true;
     try {
-      await updateProfile({ display_name: f.display_name.value.trim() || null, username, bio: f.bio.value.trim() || null, is_public: f.is_public.checked, favourites: favs });
+      await updateProfile({ display_name: f.display_name.value.trim(), username, bio: f.bio.value.trim(), is_public: f.is_public.checked, favourites: favs, instagram: instagram || null });
       toast('Profile saved');
       s.close();
       done?.();

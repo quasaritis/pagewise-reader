@@ -149,6 +149,7 @@ export async function updateProfile(patch) {
   const { data, error } = await sb.from('profiles').update(patch).eq('id', state.user.id).select().single();
   if (error) {
     if (/duplicate|unique/i.test(error.message)) throw new Error('That username is taken. Try another.');
+    if (/instagram/i.test(error.message)) throw new Error('That Instagram username does not look right.');
     if (/check/i.test(error.message)) throw new Error('Usernames are 3 to 20 letters, numbers or _ (lowercase).');
     throw new Error('Could not save your profile. Try again.');
   }
@@ -158,7 +159,7 @@ export async function updateProfile(patch) {
 }
 
 /* ---------------- other people ---------------- */
-const PROFILE_COLS = 'id, username, display_name, avatar_url, bio, favourites, is_public, created_at';
+const PROFILE_COLS = 'id, username, display_name, avatar_url, bio, favourites, is_public, instagram, created_at';
 
 export async function profileByUsername(username) {
   const sb = await client();
