@@ -18,6 +18,7 @@ export const DEFAULT_SETTINGS = {
   flip: true,               // page-turn animation
   goalMinutes: 20,
   highlightColor: 'yellow',
+  meaningLang: 'hi',
   tapZones: true,
   warmth: 0,                // 0..60 warm night filter
   dim: 0,                   // 0..60 extra dimming

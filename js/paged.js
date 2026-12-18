@@ -456,7 +456,7 @@ export class PagedEngine {
     let pinHtml = '';
     let marked = false;
     for (const a of this.annotations) {
-      if (a.type === 'highlight') {
+      if (a.type === 'highlight' || a.type === 'word') {
         for (const part of a.parts || []) {
           if (part.page !== i) continue;
           for (const [x, y, w, h] of part.rects) {

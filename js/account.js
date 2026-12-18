@@ -4,6 +4,7 @@ import { icon } from './icons.js';
 import { toast, confirmBox, promptBox, sheet } from './ui.js';
 import { state, setSettings, setGuest, on, emit, DEFAULT_SETTINGS } from './store.js';
 import { db, storageEstimate, requestPersist } from './db.js';
+import { MEANING_LANGS } from './dict.js';
 import { signInEmail, signUpEmail, signInGoogle, googleAvailable, signOut, changePassword, updateName, sync, pushNow, pullNow, wipeLocal } from './cloud.js';
 
 const BASE = new URL('../', import.meta.url).href;
@@ -160,6 +161,8 @@ export async function renderSettings(root, nav) {
       <label class="set-row switch"><div><strong>Tap page edges to turn</strong><small>Left and right thirds of the page.</small></div><input type="checkbox" data-check="tapZones" ${st.tapZones ? 'checked' : ''}></label>
       <div class="set-row"><div><strong>Highlighter colour</strong><small>The colour new highlights start with.</small></div>
         <div style="display:flex;gap:8px">${['yellow', 'green', 'blue', 'pink', 'orange'].map((c) => `<button class="swatch c-${c}" data-set="highlightColor" data-val="${c}" aria-pressed="${st.highlightColor === c}" aria-label="${c}"></button>`).join('')}</div></div>
+      <div class="set-row"><div><strong>Word meanings in</strong><small>Tap a word with Meaning on: you get the English meaning and this language too.</small></div>
+        <select class="set-select" data-select="meaningLang" aria-label="Word meanings in">${MEANING_LANGS.map(([c, n]) => `<option value="${c}"${(st.meaningLang || 'hi') === c ? ' selected' : ''}>${c === 'off' ? 'English only' : n}</option>`).join('')}</select></div>
     </section>
 
     <section class="card storage">
@@ -253,6 +256,8 @@ export async function renderSettings(root, nav) {
     if (r) await setSettings({ [r.dataset.range]: Number(r.value) });
     const c = e.target.closest('[data-check]');
     if (c) await setSettings({ [c.dataset.check]: c.checked });
+    const sl = e.target.closest('[data-select]');
+    if (sl) { await setSettings({ [sl.dataset.select]: sl.value }); toast('Saved'); }
     if (e.target.matches('[data-restore]') && e.target.files[0]) { await restoreBackup(e.target.files[0]); e.target.value = ''; renderSettings(root, nav); }
   });
 }
