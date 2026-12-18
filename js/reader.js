@@ -518,7 +518,7 @@ class Reader {
   async finish() {
     await updateBook(this.id, { status: 'finished', finishedAt: Date.now(), progress: 1 }, { silent: true });
     const hl = this.anns.filter((a) => a.type === 'highlight').length;
-    celebrate(this.el, { title: this.book.title, seconds: (this.book.readSeconds || 0) + this.session.seconds, highlights: hl, onLibrary: () => this.close() });
+    celebrate(this.el, { title: this.book.title, seconds: (this.book.readSeconds || 0) + this.session.seconds, highlights: hl, onLibrary: () => this.close(), onRate: () => import('./books.js').then((m) => m.rateLibraryBook(this.book)) });
   }
 
   /* ---------------- reading clock ---------------- */

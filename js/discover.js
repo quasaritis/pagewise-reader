@@ -20,6 +20,12 @@ const ui = {
 };
 const cache = new Map();
 
+// A book page sends people here to read a free copy: open Discover already searching for it.
+export function searchDiscover(q, source) {
+  ui.q = q; ui.topic = '';
+  if (source && SOURCES.some(([k]) => k === source)) ui.source = source;
+}
+
 async function getJSON(url, signal) {
   if (cache.has(url)) return cache.get(url);
   let data;
@@ -232,6 +238,18 @@ export function renderDiscover(root, nav) {
     if (e.target.closest('[data-retry]')) { cache.clear(); load(); return; }
     const openId = e.target.closest('[data-open]')?.dataset.open;
     if (openId) { nav('read', openId); return; }
+    const revKey = e.target.closest('[data-reviews]')?.dataset.reviews;
+    if (revKey) {
+      const item = results.find((r) => r.key === revKey);
+      if (!item) return;
+      const btn = e.target.closest('[data-reviews]');
+      btn.disabled = true;
+      const { resolveWork } = await import('./social.js');
+      const id = await resolveWork({ sourceUrl: item.page, title: item.title, author: item.author }).catch(() => '');
+      btn.disabled = false;
+      if (id) nav('book', id); else toast('This book has no page in the catalogue yet.');
+      return;
+    }
     const addKey = e.target.closest('[data-add]')?.dataset.add;
     if (addKey) {
       const item = results.find((r) => r.key === addKey);
@@ -257,6 +275,7 @@ function card(item) {
       ${have
         ? `<button class="btn ghost sm" data-open="${have.id}">${icon('book')}Open</button>`
         : `<button class="btn solid sm" data-add="${esc(item.key)}">${icon('plus')}Add to library</button>`}
+      <button class="link-btn" data-reviews="${esc(item.key)}">${icon('star')}Ratings and reviews</button>
     </div>
   </article>`;
 }

@@ -10,15 +10,21 @@ import { renderDiscover } from './discover.js';
 import { renderStats } from './stats.js';
 import { renderWelcome, renderSettings, wordmark, avatar } from './account.js';
 import { openReader, closeReader, readerOpen } from './reader.js';
+import { renderBooksHome, renderBook } from './books.js';
+import { renderProfile } from './profile.js';
+import { forgetSocial } from './social.js';
 
 const appEl = $('#app');
 const readerRoot = $('#reader');
 const TABS = [
   ['library', 'Library', 'library'],
-  ['discover', 'Discover', 'compass'],
+  ['books', 'Books', 'star'],
+  ['discover', 'Free books', 'compass'],
   ['stats', 'Reading', 'chart'],
-  ['settings', 'Settings', 'gear'],
+  ['me', 'Profile', 'user'],
 ];
+// Screens that are not tabs, and the tab that stays lit while they are open.
+const PAGES = { book: 'books', u: 'me', settings: 'me' };
 
 /* ---------- theme ---------- */
 const dark = matchMedia('(prefers-color-scheme: dark)');
@@ -52,7 +58,7 @@ function buildShell() {
       ${TABS.map(([k, l, ic]) => `<a class="nav-link" href="#${k}" data-tab="${k}">${icon(ic)}<span>${l}</span></a>`).join('')}
       <div class="nav-spacer"></div>
       <a class="nav-goal" href="#stats" style="text-decoration:none"><span class="small muted">Today</span><strong data-today>0 min</strong><div class="bar"><i data-today-bar style="transform:scaleX(0)"></i></div></a>
-      <a class="nav-user" href="#settings" data-user></a>
+      <a class="nav-user" href="#me" data-user></a>
     </nav>
     <main class="main" id="main" tabindex="-1"></main>
     <nav class="tabbar" aria-label="Main">${TABS.map(([k, l, ic]) => `<a href="#${k}" data-tab="${k}">${icon(ic)}<span>${l}</span></a>`).join('')}</nav>
@@ -75,13 +81,16 @@ async function updateChrome() {
 }
 
 function needsWelcome() { return !state.user && !state.guest; }
+let ownUsername = '';
 
 async function render() {
   const r = route();
   forgetOverlays();
   if (r.name !== 'read' && readerOpen()) await closeReader();
 
-  if (r.name === 'welcome' || needsWelcome()) {
+  // Shared links to a book or a profile open for anyone; everything else asks first-time visitors to choose.
+  const open = ['book', 'u', 'books'].includes(r.name);
+  if (r.name === 'welcome' || (needsWelcome() && !open)) {
     if (r.name !== 'welcome' && needsWelcome()) { history.replaceState(null, '', '#welcome'); }
     shellBuilt = false;
     current = 'welcome';
@@ -94,7 +103,7 @@ async function render() {
   if (r.name === 'read') {
     if (!state.books.some((b) => b.id === r.id)) { toast('That book is not in your library.'); nav('library'); return; }
     document.body.classList.add('reading');
-    const back = current && !['read', 'welcome'].includes(current) ? current : null;
+    const back = current && !['read', 'welcome'].includes(current.split('/')[0]) ? current : null;
     current = 'read';
     await openReader(r.id, readerRoot, {
       annId: r.extra,
@@ -110,14 +119,21 @@ async function render() {
   document.body.classList.remove('reading');
 
   const main = $('#main', appEl);
-  const name = TABS.some(([k]) => k === r.name) ? r.name : 'library';
-  $$tabs(name);
-  const changed = current !== name;
-  current = name;
-  document.title = name === 'library' ? 'Margin' : `${TABS.find(([k]) => k === name)[1]} · Margin`;
+  const name = TABS.some(([k]) => k === r.name) || PAGES[r.name] ? r.name : 'library';
+  // A profile that is your own lights the Profile tab; someone else's lights nothing.
+  $$tabs(name === 'u' && !(state.user && r.id === ownUsername) ? '' : PAGES[name] || name);
+  const key = `${name}/${r.id}`;
+  const changed = current !== key;
+  current = key;
+  const tab = TABS.find(([k]) => k === name);
+  document.title = name === 'library' ? 'Margin' : tab ? `${tab[1]} · Margin` : name === 'settings' ? 'Settings · Margin' : 'Margin';
   if (name === 'library') await renderLibrary(main, nav);
+  if (name === 'books') await renderBooksHome(main, nav);
+  if (name === 'book') await renderBook(main, nav, r.id);
   if (name === 'discover') renderDiscover(main, nav);
   if (name === 'stats') await renderStats(main, nav);
+  if (name === 'me') await renderProfile(main, nav, '', r.id);
+  if (name === 'u') await renderProfile(main, nav, r.id, r.extra);
   if (name === 'settings') await renderSettings(main, nav);
   if (changed) { scrollTo(0, 0); main.focus({ preventScroll: true }); }
 }
@@ -134,7 +150,8 @@ const refresh = debounce(() => {
   updateChrome();
   if (readerOpen() || current === 'welcome' || current === 'read') return;
   if (document.querySelector('.sheet-wrap')) return; // do not yank a screen while a sheet is open over it
-  if (['library', 'stats'].includes(current)) render();
+  const screen = current.split('/')[0];
+  if (['library', 'stats'].includes(screen)) render();
 }, 150);
 
 /* ---------- boot ---------- */
@@ -146,7 +163,11 @@ async function boot() {
   on('log', () => updateChrome());
   on('annotations', refresh);
   on('owner-switch', () => toast('Signed in to a different account. This device now shows that account’s library.'));
+  on('profile', (e) => { ownUsername = e.detail?.username || ''; });
   on('auth', async (e) => {
+    forgetSocial();
+    ownUsername = '';
+    if (e.detail) import('./social.js').then((m) => m.myProfile()).then((p) => { ownUsername = p?.username || ''; }).catch(() => {});
     updateChrome();
     if (e.detail) {
       await setGuest(false);

@@ -1,9 +1,9 @@
 // Margin service worker: the app opens offline. Books themselves live in IndexedDB, not here.
-const VERSION = 'margin-v6';
+const VERSION = 'margin-v7';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css', 'fonts/fonts.css',
   'js/app.js', 'js/util.js', 'js/db.js', 'js/store.js', 'js/icons.js', 'js/ui.js', 'js/formats.js', 'js/paged.js', 'js/flow.js',
-  'js/reader.js', 'js/cloud.js', 'js/celebrate.js', 'js/library.js', 'js/discover.js', 'js/dict.js', 'js/stats.js', 'js/account.js',
+  'js/reader.js', 'js/cloud.js', 'js/celebrate.js', 'js/library.js', 'js/discover.js', 'js/dict.js', 'js/stats.js', 'js/account.js', 'js/social.js', 'js/books.js', 'js/profile.js',
   'lib/jszip.min.js', 'lib/supabase.js', 'lib/pdfjs/pdf.min.js', 'lib/pdfjs/pdf.worker.min.js',
   'icons/icon.svg', 'icons/icon-192.png',
   'fonts/schibstedgrotesk-normal-400-900-latin.woff2', 'fonts/literata-normal-300-800-latin.woff2',

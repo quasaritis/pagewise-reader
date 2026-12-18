@@ -1,7 +1,7 @@
 // The one big moment: finishing a book. Marker strokes sweep across, then the numbers.
 import { esc, fmtDuration, h, reducedMotion } from './util.js';
 
-export function celebrate(host, { title, seconds, highlights, onLibrary }) {
+export function celebrate(host, { title, seconds, highlights, onLibrary, onRate }) {
   const strokes = [
     ['#ffd84a', 'M-20 90 C 120 60, 260 120, 420 80 S 640 70, 760 96'],
     ['#ff8fc0', 'M-30 190 C 140 170, 300 220, 460 180 S 650 160, 780 200'],
@@ -17,7 +17,8 @@ export function celebrate(host, { title, seconds, highlights, onLibrary }) {
         <div><strong>${esc(fmtDuration(seconds))}</strong><span>spent reading</span></div>
         <div><strong>${highlights}</strong><span>highlight${highlights === 1 ? '' : 's'} kept</span></div>
       </div>
-      <div class="row-end"><button class="btn ghost" data-d="stay">Stay on this page</button><button class="btn solid" data-d="lib">Back to library</button></div>
+      ${onRate ? '<p class="done-ask">How was it? Give it a rating and say what you thought.</p>' : ''}
+      <div class="row-end"><button class="btn ghost" data-d="stay">Stay on this page</button>${onRate ? '<button class="btn ghost" data-d="rate">Rate and review</button>' : ''}<button class="btn solid" data-d="lib">Back to library</button></div>
     </div>
   </div>`);
   host.appendChild(el);
@@ -34,5 +35,6 @@ export function celebrate(host, { title, seconds, highlights, onLibrary }) {
     el.classList.add('out');
     setTimeout(() => el.remove(), 200);
     if (d === 'lib') onLibrary?.();
+    if (d === 'rate') onRate?.();
   });
 }

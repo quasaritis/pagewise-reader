@@ -1,0 +1,229 @@
+// Profiles: what someone has read, when, how they rated it and what they wrote. Public by default.
+import { esc } from './util.js';
+import { icon } from './icons.js';
+import { toast, sheet } from './ui.js';
+import { state } from './store.js';
+import { avatar } from './account.js';
+import { stars, workCover } from './books.js';
+import {
+  myProfile, profileByUsername, userShelf, userCounts, updateProfile, getWorks, cachedWork, loadMyShelf, report,
+} from './social.js';
+
+const TABS = [
+  ['diary', 'Diary'],
+  ['reviews', 'Reviews'],
+  ['reading', 'Reading'],
+  ['want', 'Want to read'],
+];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+const nameOf = (p) => p.display_name || p.username;
+const joined = (p) => { const d = new Date(p.created_at); return `Reading on Margin since ${MONTHS[d.getMonth()]} ${d.getFullYear()}`; };
+
+export async function renderProfile(root, nav, username, tab = 'diary') {
+  const own = !username;
+  if (own && !state.user) {
+    root.innerHTML = `<div class="screen"><div class="screen-head"><div><h1>Your <span class="stroke">profile</span></h1><p>A diary of every book you finish, your ratings and reviews, in one page you can share.</p></div></div>
+      <div class="signin-note big">${icon('user')}<p>Sign in to keep a reading diary, rate books and follow what other readers think. Your library keeps working without an account.</p><a class="btn solid" href="#welcome">Sign in or create an account</a></div>
+      <a class="btn ghost" href="#settings">${icon('gear')}Settings</a></div>`;
+    return;
+  }
+  root.innerHTML = '<div class="screen profile"><p class="muted">Loading…</p></div>';
+  let p;
+  try { p = own ? await myProfile() : await profileByUsername(username); } catch { p = undefined; }
+  if (!root.isConnected) return;
+  if (p === undefined) { root.innerHTML = `<div class="screen"><div class="empty-mini">${icon('wifiOff')}<p>${navigator.onLine ? 'This profile could not load. Try again.' : 'You are offline. Profiles need a connection.'}</p></div></div>`; return; }
+  if (!p) {
+    root.innerHTML = `<div class="screen"><div class="empty-mini">${icon('user')}<p>${own ? 'Your profile is still being set up. Reload in a moment.' : `There is no reader called @${esc(username)}, or their profile is private.`}</p><a class="btn ghost sm" href="#books">Find books</a></div></div>`;
+    return;
+  }
+  const mine = state.user && p.id === state.user.id;
+  if (mine && !own && !tab) tab = 'diary';
+  if (!TABS.some(([k]) => k === tab)) tab = 'diary';
+  document.title = `${nameOf(p)} · Margin`;
+  const pic = p.avatar_url || (mine ? state.user.avatar : '');
+
+  root.innerHTML = `<div class="screen profile">
+    <header class="pf-head">
+      ${avatar({ name: nameOf(p), avatar: pic }, 88)}
+      <div class="pf-id">
+        <h1>${esc(nameOf(p))}</h1>
+        <p class="muted">@${esc(p.username)}${mine && !p.is_public ? ` · ${icon('eye')}Only you can see this profile` : ''}</p>
+        ${p.bio ? `<p class="pf-bio">${esc(p.bio)}</p>` : ''}
+        <p class="small muted">${joined(p)}</p>
+      </div>
+      <div class="pf-acts">
+        ${mine ? `<button class="btn ghost sm" data-edit>${icon('edit')}Edit profile</button><a class="btn ghost sm" href="#settings">${icon('gear')}Settings</a>` : ''}
+        <button class="btn ghost sm" data-share>${icon('share')}Share</button>
+        ${!mine && state.user ? `<button class="btn ghost sm" data-report aria-label="Report this profile">${icon('flag')}</button>` : ''}
+      </div>
+    </header>
+    <div class="pf-stats" data-stats><div><strong>–</strong><span>Books read</span></div><div><strong>–</strong><span>This year</span></div><div><strong>–</strong><span>Reviews</span></div><div><strong>–</strong><span>Want to read</span></div></div>
+    <section class="pf-favs" data-favs hidden><h2 class="sec-h">Favourite books</h2><div class="fav-row"></div></section>
+    <div class="seg pf-tabs" role="tablist" aria-label="Shelves">${TABS.map(([k, l]) => `<button type="button" role="tab" data-tab-k="${k}" aria-selected="${k === tab}">${l}</button>`).join('')}</div>
+    <section class="pf-body" data-body aria-live="polite"></section>
+  </div>`;
+  const s = root.firstElementChild;
+
+  userCounts(p.id).then((c) => {
+    const box = s.querySelector('[data-stats]');
+    if (!box) return;
+    box.innerHTML = [[c.read, 'Books read'], [c.thisYear, 'This year'], [c.reviews, 'Reviews'], [c.want, 'Want to read']]
+      .map(([n, l]) => `<div><strong>${n}</strong><span>${l}</span></div>`).join('');
+  }).catch(() => {});
+
+  if (p.favourites?.length) {
+    getWorks(p.favourites).then((ws) => {
+      const box = s.querySelector('[data-favs]');
+      if (!box || !ws.length) return;
+      const order = p.favourites.map((id) => ws.find((w) => w.id === id)).filter(Boolean);
+      box.querySelector('.fav-row').innerHTML = order.map((w) => `<a href="#book/${esc(w.id)}" title="${esc(w.title)}">${workCover(w, { small: false })}</a>`).join('');
+      box.hidden = false;
+    }).catch(() => {});
+  } else if (mine) {
+    const box = s.querySelector('[data-favs]');
+    box.hidden = false;
+    box.querySelector('.fav-row').innerHTML = `<button class="fav-empty" data-edit>${icon('plus')}<span>Pick up to four favourites</span></button>`;
+  }
+
+  const body = s.querySelector('[data-body]');
+  const drawTab = async (k) => {
+    tab = k;
+    s.querySelectorAll('[data-tab-k]').forEach((b) => b.setAttribute('aria-selected', b.dataset.tabK === k));
+    const hash = own ? `#me${k === 'diary' ? '' : `/${k}`}` : `#u/${encodeURIComponent(p.username)}${k === 'diary' ? '' : `/${k}`}`;
+    if (location.hash !== hash) history.replaceState(null, '', hash);
+    body.innerHTML = '<p class="muted small">Loading…</p>';
+    try {
+      const rows = await userShelf(p.id, k === 'diary' ? { status: 'read' } : k === 'reviews' ? { reviewed: true } : { status: k });
+      if (tab !== k || !body.isConnected) return;
+      body.innerHTML = rows.length ? (k === 'diary' ? diary(rows) : k === 'reviews' ? reviews(rows) : shelfRows(rows)) : emptyTab(k, mine);
+    } catch { body.innerHTML = '<p class="muted small">This shelf could not load.</p>'; }
+  };
+
+  s.addEventListener('click', async (e) => {
+    const k = e.target.closest('[data-tab-k]')?.dataset.tabK;
+    if (k) { drawTab(k); return; }
+    if (e.target.closest('[data-edit]')) { editProfile(p, () => renderProfile(root, nav, username, tab)); return; }
+    const rev = e.target.closest('[data-reveal]');
+    if (rev) { rev.closest('[data-spoiler]').classList.add('shown'); rev.remove(); return; }
+    if (e.target.closest('[data-share]')) {
+      const url = `${location.origin}${location.pathname}#u/${encodeURIComponent(p.username)}`;
+      try {
+        if (navigator.share) await navigator.share({ title: `${nameOf(p)} on Margin`, url });
+        else { await navigator.clipboard.writeText(url); toast('Profile link copied'); }
+      } catch { /* closed the share sheet */ }
+      return;
+    }
+    if (e.target.closest('[data-report]')) {
+      try { await report('profile', p.id); toast('Thanks. The profile has been reported.'); } catch (x) { toast(x.message, { tone: 'error' }); }
+    }
+  });
+  drawTab(tab);
+}
+
+function emptyTab(k, mine) {
+  const msg = {
+    diary: mine ? 'Books you mark as read show up here, by the date you finished them.' : 'No books logged yet.',
+    reviews: mine ? 'Your reviews show up here. Open any book and write what you thought.' : 'No reviews yet.',
+    reading: mine ? 'Books you are reading now show up here.' : 'Not reading anything right now.',
+    want: mine ? 'Save books you want to read and they wait for you here.' : 'Nothing saved yet.',
+  }[k];
+  return `<div class="empty-mini">${icon(k === 'reviews' ? 'review' : 'book')}<p>${msg}</p>${mine ? '<a class="btn ghost sm" href="#books">Find books</a>' : ''}</div>`;
+}
+
+// The diary: books by the month they were finished, newest first.
+function diary(rows) {
+  let month = '';
+  return `<ol class="diary">${rows.map((r) => {
+    const w = r.work || cachedWork(r.work_id);
+    if (!w) return '';
+    const d = r.finished_on ? new Date(`${r.finished_on}T12:00:00`) : null;
+    const m = d ? `${MONTHS[d.getMonth()]} ${d.getFullYear()}` : 'Date not set';
+    const head = m !== month ? `<li class="diary-month">${m}</li>` : '';
+    month = m;
+    return `${head}<li><a class="diary-row" href="#book/${esc(w.id)}">
+      <span class="diary-day">${d ? d.getDate() : ''}</span>
+      ${workCover(w)}
+      <span class="diary-t"><strong>${esc(w.title)}</strong><span class="small muted">${esc((w.authors || [])[0] || '')}${w.year ? ` · ${w.year}` : ''}</span></span>
+      <span class="diary-m">${r.rating ? stars(r.rating, { size: 14 }) : ''}${r.liked ? `<span class="liked">${icon('heartFill')}</span>` : ''}${r.review ? `<span class="muted" title="Has a review">${icon('review')}</span>` : ''}</span>
+    </a></li>`;
+  }).join('')}</ol>`;
+}
+
+function reviews(rows) {
+  return `<div class="rv-list">${rows.map((r) => {
+    const w = r.work || cachedWork(r.work_id);
+    if (!w) return '';
+    const paras = esc(r.review).split(/\n{2,}/).map((t) => `<p>${t.replace(/\n/g, '<br>')}</p>`).join('');
+    return `<article class="rv with-book">
+      <a class="rv-book" href="#book/${esc(w.id)}" aria-label="${esc(w.title)}">${workCover(w)}</a>
+      <div class="rv-main">
+        <a class="rv-title" href="#book/${esc(w.id)}">${esc(w.title)}${w.year ? ` <span>${w.year}</span>` : ''}</a>
+        <div class="rv-head">${r.rating ? stars(r.rating, { size: 14 }) : ''}${r.liked ? `<span class="liked">${icon('heartFill')}</span>` : ''}</div>
+        ${r.spoiler ? `<div class="rv-text spoiler" data-spoiler><button type="button" class="spoiler-cover" data-reveal>This review has spoilers. Tap to read it.</button>${paras}</div>` : `<div class="rv-text">${paras}</div>`}
+      </div>
+    </article>`;
+  }).join('')}</div>`;
+}
+
+function shelfRows(rows) {
+  return `<div class="shelf-grid">${rows.map((r) => {
+    const w = r.work || cachedWork(r.work_id);
+    return w ? `<a class="sb" href="#book/${esc(w.id)}">${workCover(w)}<span class="sb-title">${esc(w.title)}</span><span class="sb-meta">${esc((w.authors || [])[0] || '')}</span></a>` : '';
+  }).join('')}</div>`;
+}
+
+/* ---------------- edit your profile ---------------- */
+async function editProfile(p, done) {
+  const shelf = await loadMyShelf().catch(() => new Map());
+  const readIds = [...shelf.values()].filter((r) => r.status === 'read' || r.liked || r.rating).map((r) => r.work_id);
+  await getWorks(readIds.slice(0, 60)).catch(() => {});
+  let favs = [...(p.favourites || [])];
+  const pool = [...new Set([...favs, ...readIds])].map((id) => cachedWork(id)).filter(Boolean);
+  const s = sheet({ title: 'Edit profile', wide: true, body: `
+    <form class="edit-pf" novalidate>
+      <label class="field"><span>Name</span><input name="display_name" maxlength="50" value="${esc(p.display_name || '')}" autocomplete="name"></label>
+      <label class="field"><span>Username</span><input name="username" maxlength="20" value="${esc(p.username)}" autocapitalize="none" autocomplete="username" spellcheck="false" pattern="[a-z0-9_]{3,20}"><small class="muted">Your page is at #u/<b data-un>${esc(p.username)}</b>. 3 to 20 lowercase letters, numbers or _.</small></label>
+      <label class="field"><span>About you</span><textarea name="bio" rows="3" maxlength="300" placeholder="What do you like to read?">${esc(p.bio || '')}</textarea></label>
+      <label class="switch"><input type="checkbox" name="is_public" ${p.is_public ? 'checked' : ''}><span>Public profile: anyone can see your diary, ratings and reviews. Turn it off to keep them to yourself. Highlights and notes are always private.</span></label>
+      <fieldset class="fav-pick"><legend>Favourite books <span class="muted small" data-favn></span></legend>
+        ${pool.length ? `<div class="fav-grid">${pool.map((w) => `<button type="button" class="fav-opt" data-fav="${esc(w.id)}" aria-pressed="${favs.includes(w.id)}" title="${esc(w.title)}">${workCover(w)}<span>${esc(w.title)}</span></button>`).join('')}</div>`
+          : '<p class="muted small">Rate or mark books as read and you can pick favourites from them here.</p>'}
+      </fieldset>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="row-end"><button type="submit" class="btn solid">Save profile</button></div>
+    </form>` });
+  const f = s.body.querySelector('form');
+  const err = f.querySelector('.form-error');
+  const favN = f.querySelector('[data-favn]');
+  const showN = () => { if (favN) favN.textContent = `${favs.length} of 4`; };
+  showN();
+  f.username.addEventListener('input', () => {
+    f.username.value = f.username.value.toLowerCase().replace(/[^a-z0-9_]/g, '');
+    f.querySelector('[data-un]').textContent = f.username.value || '…';
+  });
+  f.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-fav]');
+    if (!b) return;
+    const id = b.dataset.fav;
+    if (favs.includes(id)) favs = favs.filter((x) => x !== id);
+    else if (favs.length >= 4) { toast('Four favourites at most. Remove one first.'); return; }
+    else favs.push(id);
+    b.setAttribute('aria-pressed', favs.includes(id));
+    showN();
+  });
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    err.hidden = true;
+    const username = f.username.value.trim();
+    if (!/^[a-z0-9_]{3,20}$/.test(username)) { err.textContent = 'Usernames are 3 to 20 lowercase letters, numbers or _.'; err.hidden = false; f.username.focus(); return; }
+    const btn = f.querySelector('[type=submit]');
+    btn.disabled = true;
+    try {
+      await updateProfile({ display_name: f.display_name.value.trim() || null, username, bio: f.bio.value.trim() || null, is_public: f.is_public.checked, favourites: favs });
+      toast('Profile saved');
+      s.close();
+      done?.();
+    } catch (x) { err.textContent = x.message; err.hidden = false; btn.disabled = false; }
+  });
+}

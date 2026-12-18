@@ -263,6 +263,7 @@ export async function openDetails(id, nav) {
       <div><strong>${new Date(b.addedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</strong><span>Added</span></div>
     </div>
     <div class="act-list">
+      <button data-d="rate">${icon('review')}Rate and review on Margin</button>
       <button data-d="pin">${icon('pinTop')}${b.pinned ? 'Unpin from top of library' : 'Pin to top of library'}</button>
       ${b.status !== 'want' ? `<button data-d="want">${icon('bookmark')}Move to Want to read</button>` : ''}
       ${b.status !== 'finished' ? `<button data-d="finish">${icon('check')}Mark as finished</button>` : `<button data-d="reread">${icon('refresh')}Read again from the start</button>`}
@@ -284,10 +285,11 @@ export async function openDetails(id, nav) {
     const d = e.target.closest('[data-d]')?.dataset.d;
     if (!d) return;
     if (d === 'open') { s.close(); nav('read', id); }
+    if (d === 'rate') { s.close(); const { rateLibraryBook } = await import('./books.js'); rateLibraryBook(b); }
     if (d === 'fav') { await updateBook(id, { favorite: !b.favorite }); toast(b.favorite ? 'Added to favourites' : 'Removed from favourites'); s.close(); }
     if (d === 'pin') { await updateBook(id, { pinned: !b.pinned }); toast(b.pinned ? 'Pinned to the top' : 'Unpinned'); s.close(); }
     if (d === 'want') { await updateBook(id, { status: 'want' }); toast('Moved to Want to read'); s.close(); }
-    if (d === 'finish') { await updateBook(id, { status: 'finished', finishedAt: Date.now(), progress: 1 }); toast('Marked as finished'); s.close(); }
+    if (d === 'finish') { await updateBook(id, { status: 'finished', finishedAt: Date.now(), progress: 1 }); s.close(); toast('Marked as finished', { action: 'Rate it', duration: 6000, onAction: async () => { const { rateLibraryBook } = await import('./books.js'); rateLibraryBook(b); } }); }
     if (d === 'reread' || d === 'reset') { await updateBook(id, { status: d === 'reread' ? 'reading' : 'new', progress: 0, location: null, finishedAt: 0 }); toast('Progress reset'); s.close(); }
     if (d === 'edit') {
       s.close();
