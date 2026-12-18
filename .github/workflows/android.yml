@@ -1,10 +1,9 @@
 name: Android app
 
-# Builds the Margin Android app (Margin.apk) and publishes it on the Releases page.
-# Download link that always points at the newest build:
-#   https://github.com/quasaritis/pagewise-reader/releases/latest/download/Margin.apk
+# Builds the Margin Android app (Margin.apk), signs it, publishes it on the Releases page and
+# replaces /Margin.apk in this repository, so the website's download link serves the new version.
 # Signing uses the repository secrets ANDROID_KEYSTORE_B64 and ANDROID_KEYSTORE_PASSWORD.
-# Without them it makes a test build only (kept as a workflow artifact, not released).
+# Without them it makes an unsigned build only (a private draft release, not installable).
 
 on:
   push:
@@ -92,3 +91,17 @@ jobs:
             --title "Margin for Android $v" \
             --notes "Download **Margin.apk** below and open it on your Android phone. If Android asks, allow installs from your browser or file manager. The app opens Margin full screen and updates its content on its own." \
             --latest
+
+      - name: Put the new APK on the website
+        if: steps.key.outputs.file != ''
+        run: |
+          cp Margin.apk "$RUNNER_TEMP/Margin.apk"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git reset --hard -q
+          git fetch origin main && git checkout -B main origin/main
+          cp "$RUNNER_TEMP/Margin.apk" Margin.apk
+          git add Margin.apk
+          git diff --cached --quiet && exit 0
+          git commit -m "Android app 1.${{ github.run_number }}"
+          git push origin main
