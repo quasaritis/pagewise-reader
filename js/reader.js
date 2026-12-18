@@ -8,6 +8,7 @@ import { PagedEngine } from './paged.js';
 import { FlowEngine } from './flow.js';
 import { ensureBookFile } from './cloud.js';
 import { celebrate } from './celebrate.js';
+import { lookup, cachedMeaning, cleanWord, isWordChar, sentenceAround, sayWord, MEANING_LANGS, langName } from './dict.js';
 
 const COLORS = [
   { id: 'yellow', name: 'Yellow' },
@@ -153,6 +154,7 @@ class Reader {
     const canText = this.doc && (this.doc.kind === 'reflow' || this.doc.type === 'pdf');
     tools.innerHTML = `
       ${canText ? `<button class="tool${this.tool === 'marker' ? ' on' : ''}" data-act="marker" aria-pressed="${this.tool === 'marker'}"><span class="swatch c-${c}"></span>${icon('marker')}<span>Highlight</span></button>` : ''}
+      ${canText ? `<button class="tool tool-meaning${this.tool === 'meaning' ? ' on' : ''}" data-act="meaning" aria-pressed="${this.tool === 'meaning'}">${icon('dict')}<span>Meaning</span></button>` : ''}
       <button class="tool${this.tool === 'pin' ? ' on' : ''}" data-act="pin" aria-pressed="${this.tool === 'pin'}">${icon('pin')}<span>Pin note</span></button>
       ${canText ? `<button class="tool${this.speaking ? ' on' : ''}" data-act="speak">${icon(this.speaking ? 'stop' : 'speak')}<span>${this.speaking ? 'Stop' : 'Read aloud'}</span></button>` : ''}
       <button class="tool${this.ruler ? ' on' : ''}" data-act="ruler" aria-pressed="${!!this.ruler}">${icon('ruler')}<span>Ruler</span></button>
@@ -175,6 +177,7 @@ class Reader {
         settings: () => this.openSettings(),
         marker: () => this.setTool(this.tool === 'marker' ? null : 'marker'),
         pin: () => this.setTool(this.tool === 'pin' ? null : 'pin'),
+        meaning: () => this.setTool(this.tool === 'meaning' ? null : 'meaning'),
         speak: () => (this.speaking ? this.stopSpeaking() : this.speak()),
         ruler: () => this.toggleRuler(),
         'zoom-in': () => this.engine?.setZoom?.(this.engine.zoom * 1.25),
@@ -242,7 +245,7 @@ class Reader {
       b: () => this.toggleBookmark(), h: () => this.highlightSelection(), f: () => this.toggleFullscreen(),
       t: () => this.openPanel('contents'), '/': () => this.openPanel('search'),
       '+': () => this.engine?.setZoom?.(this.engine.zoom * 1.25), '=': () => this.engine?.setZoom?.(this.engine.zoom * 1.25), '-': () => this.engine?.setZoom?.(this.engine.zoom / 1.25),
-      Escape: () => { if (closeTopSheet()) return; if (!$('.r-pop', this.el).hidden) return this.hidePop(); if (this.tool) return this.setTool(null); this.close(); },
+      Escape: () => { if (closeTopSheet()) return; if (this.wordCardOpen()) return this.hideWordCard(); if (!$('.r-pop', this.el).hidden) return this.hidePop(); if (this.tool) return this.setTool(null); this.close(); },
     };
     const fn = map[k] || (e.ctrlKey || e.metaKey || e.altKey ? null : map[k.toLowerCase?.()]);
     if (!fn) return;
@@ -312,6 +315,8 @@ class Reader {
       if (performance.now() - (this.suppressClick || 0) < 350) return;
       const sel = getSelection();
       if (sel && !sel.isCollapsed) return;
+      if (this.tool === 'meaning' && !e.target.closest('.pin, .pin-inline')) { this.lookupAt(e.clientX, e.clientY); return; }
+      if (this.wordCardOpen()) { this.hideWordCard(); return; }
       // Existing pins and highlights.
       const pinBtn = e.target.closest('.pin, .pin-inline');
       if (pinBtn) { this.openAnnotation(pinBtn.dataset.id, pinBtn.getBoundingClientRect()); return; }
@@ -394,8 +399,9 @@ class Reader {
       if (!node || !st.contains(node)) return null;
       return { node, offset: offsetIn(node, x), layer: span.parentElement };
     };
+    this.caretAt = caretAt;
     st.addEventListener('mousedown', (e) => {
-      if (e.button !== 0 || this.doc.kind !== 'paged' || this.tool === 'pin' || this.engine?.zoom > 1.001 && e.altKey) return;
+      if (e.button !== 0 || this.doc.kind !== 'paged' || this.tool === 'pin' || this.tool === 'meaning' || this.engine?.zoom > 1.001 && e.altKey) return;
       if (!e.target.closest?.('.textLayer')) return;
       const start = caretAt(e.clientX, e.clientY);
       if (!start) return;
@@ -450,6 +456,7 @@ class Reader {
     this.toolToast?.();
     this.toolToast = null;
     if (t === 'pin') this.toolToast = toast('Tap anywhere on the page to pin a note.', { duration: 6000 });
+    if (t === 'meaning') this.toolToast = toast('Tap any word to see what it means.', { duration: 5000 });
     if (t === 'marker') this.toolToast = toast('Highlighter on: select text and it is marked straight away.');
   }
 
@@ -458,6 +465,7 @@ class Reader {
     const e = this.engine;
     if (!e) return;
     this.loc = loc;
+    if (this.wordCardOpen() && !$('.r-word', this.el).classList.contains('docked')) this.hideWordCard();
     const p = e.progress;
     const pl = e.pageLabel;
     const sub = $('.r-sub', this.el);
@@ -599,7 +607,14 @@ class Reader {
       const a = this.selAnchor;
       if (act === 'copy') { await copyText(a.text); toast('Copied'); getSelection().removeAllRanges(); this.hidePop(); }
       if (act === 'note') { const h = await this.createHighlight(state.settings.highlightColor, { quiet: true }); if (h) this.editNote(h); }
-      if (act === 'define') this.define(a.text);
+      if (act === 'define') {
+        const single = !/\s/.test(a.text.trim());
+        const sel = getSelection();
+        const context = sel.rangeCount ? this.contextFor(sel.getRangeAt(0).startContainer, sel.getRangeAt(0).startOffset, cleanWord(a.text)) : null;
+        this.hidePop();
+        sel.removeAllRanges();
+        this.showMeaning(a.text, a.box, { anchor: single ? a : null, context });
+      }
       if (act === 'web') { window.open(`https://www.google.com/search?q=${encodeURIComponent(a.text.slice(0, 200))}`, '_blank', 'noopener'); }
     } else if (this.popAnn) {
       const ann = this.popAnn;
@@ -609,23 +624,214 @@ class Reader {
     }
   }
 
-  async define(text) {
-    const box = $('.pop-define', this.el);
-    const word = text.trim().split(/\s+/)[0].replace(/[^\p{L}'-]/gu, '');
-    box.hidden = false;
-    if (!word) { box.textContent = 'Select a single word to see its meaning.'; return; }
-    box.innerHTML = `<p class="muted">Looking up “${esc(word)}”…</p>`;
-    try {
-      const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word.toLowerCase())}`);
-      if (!res.ok) throw new Error('none');
-      const data = await res.json();
-      const e0 = data[0];
-      const means = (e0.meanings || []).slice(0, 2).map((m) => `<p><em>${esc(m.partOfSpeech)}</em> ${esc(m.definitions?.[0]?.definition || '')}</p>`).join('');
-      box.innerHTML = `<p class="def-word"><strong>${esc(e0.word)}</strong> ${esc(e0.phonetic || '')}</p>${means}`;
-    } catch {
-      box.innerHTML = `<p class="muted">No English definition found for “${esc(word)}”. <a href="https://www.google.com/search?q=define+${encodeURIComponent(word)}" target="_blank" rel="noopener">Search the web</a></p>`;
+  /* ---------------- word meanings ---------------- */
+  wordCardOpen() { const c = $('.r-word', this.el); return !!c && !c.hidden; }
+
+  hideWordCard() {
+    const c = $('.r-word', this.el);
+    if (!c || c.hidden) return;
+    c.hidden = true;
+    this.wordReq = (this.wordReq || 0) + 1;
+    this.el.querySelectorAll('.word-live').forEach((n) => n.classList.remove('word-live'));
+  }
+
+  // The word under a point, as a range inside the book's own text.
+  wordAt(x, y) {
+    let node = null, offset = 0;
+    if (this.doc.kind === 'paged') {
+      const c = this.caretAt?.(x, y);
+      if (!c) return null;
+      ({ node, offset } = c);
+    } else {
+      let r = null;
+      if (document.caretRangeFromPoint) r = document.caretRangeFromPoint(x, y);
+      else if (document.caretPositionFromPoint) {
+        const p = document.caretPositionFromPoint(x, y);
+        if (p) { r = document.createRange(); r.setStart(p.offsetNode, p.offset); }
+      }
+      if (!r) return null;
+      node = r.startContainer; offset = r.startOffset;
+      if (node.nodeType !== 3 || !$('.r-stage', this.el).contains(node)) return null;
     }
-    placeNear($('.r-pop', this.el), this.selAnchor.box, { prefer: isTouch() ? 'below' : 'above', gap: isTouch() ? 28 : 12 });
+    const t = node.nodeValue || '';
+    let a = offset;
+    if (!isWordChar(t[a]) && isWordChar(t[a - 1])) a--;
+    if (!isWordChar(t[a])) return null;
+    let b = a;
+    while (a > 0 && isWordChar(t[a - 1])) a--;
+    while (b < t.length && isWordChar(t[b])) b++;
+    while (a < b && /['’-]/.test(t[a])) a++;
+    while (b > a && /['’-]/.test(t[b - 1])) b--;
+    if (b <= a) return null;
+    const range = document.createRange();
+    range.setStart(node, a);
+    range.setEnd(node, b);
+    const rect = range.getBoundingClientRect();
+    if (x < rect.left - 14 || x > rect.right + 14 || y < rect.top - 16 || y > rect.bottom + 16) return null;
+    return { node, a, b, range, rect, text: t.slice(a, b) };
+  }
+
+  // The sentence a word sits in, read from the page's own text.
+  contextFor(node, offset, word) {
+    if (!node || !word) return null;
+    const el = node.nodeType === 3 ? node.parentElement : node;
+    const root = el?.closest('.textLayer') || el?.closest('p, li, blockquote, dd, dt, td, h1, h2, h3, h4, h5, h6, pre') || el?.closest('div');
+    if (!root) return null;
+    const paged = root.classList.contains('textLayer');
+    let text = '', index = 0;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (n.parentElement?.closest('.pin-inline')) continue;
+      if (n === node) index = text.length + offset;
+      text += n.nodeValue + (paged ? ' ' : '');
+    }
+    return sentenceAround(text, index, word);
+  }
+
+  lookupAt(x, y) {
+    const w = this.wordAt(x, y);
+    if (!w) { if (this.wordCardOpen()) this.hideWordCard(); else this.toggleChrome(); return; }
+    const context = this.contextFor(w.node, w.a, w.text);
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(w.range);
+    const anchor = this.engine.selectionAnchor();
+    sel.removeAllRanges();
+    this.showMeaning(w.text, w.rect, { anchor, context });
+  }
+
+  // Keep a looked-up word marked in the book, so its meaning is one tap away next time.
+  async markWord(anchor, word, context) {
+    const same = (x) => x.type === 'word' && (anchor.kind === 'paged'
+      ? x.page === anchor.page && Math.abs((x.parts?.[0]?.rects?.[0]?.[0] ?? -1) - anchor.parts[0].rects[0][0]) < 0.004 && Math.abs((x.parts?.[0]?.rects?.[0]?.[1] ?? -1) - anchor.parts[0].rects[0][1]) < 0.004
+      : x.chapter === anchor.chapter && x.start === anchor.start);
+    const existing = this.anns.find(same);
+    if (existing) return existing;
+    const base = { bookId: this.id, type: 'word', color: 'word', text: word, note: '', context: context ? `${context.before}${context.word}${context.after}` : '' };
+    const item = anchor.kind === 'paged'
+      ? { ...base, parts: anchor.parts, page: anchor.page, order: anchor.page * 10 + (anchor.parts[0].rects[0]?.[1] || 0) }
+      : { ...base, chapter: anchor.chapter, start: anchor.start, end: anchor.end, frac: anchor.frac, order: anchor.chapter * 1e7 + anchor.start };
+    const saved = await saveAnnotation(item);
+    this.anns.push(saved);
+    this.engine.setAnnotations(this.anns);
+    return saved;
+  }
+
+  async showMeaning(raw, box, { anchor = null, context = null, ann = null, history = [] } = {}) {
+    const word = cleanWord(raw);
+    if (!word) { toast('Pick a single word to see its meaning.'); return; }
+    let card = $('.r-word', this.el);
+    if (!card) {
+      card = document.createElement('section');
+      card.className = 'r-word';
+      card.setAttribute('role', 'dialog');
+      card.setAttribute('aria-label', 'Word meaning');
+      this.el.appendChild(card);
+      card.addEventListener('click', (e) => e.stopPropagation());
+      card.addEventListener('pointerdown', (e) => e.stopPropagation());
+    }
+    const req = this.wordReq = (this.wordReq || 0) + 1;
+    const lang = state.settings.meaningLang || 'hi';
+    this.toolToast?.();
+    this.toolToast = null;
+    this.wordState = { word, box, anchor, context: context || (ann?.context ? { before: '', word: '', after: ann.context } : null), ann, history };
+    if (ann?.context && !context) {
+      const s = sentenceAround(ann.context, 0, ann.text);
+      if (s) this.wordState.context = s;
+    }
+    this.renderWordCard({ loading: true });
+    card.hidden = false;
+    this.placeWordCard();
+    let entry = null, error = null;
+    try { entry = await lookup(word, { lang }); } catch (e) { error = e; }
+    if (req !== this.wordReq) return;
+    if (entry && !entry.missing && anchor && !ann) {
+      try { this.wordState.ann = await this.markWord(anchor, word, this.wordState.context); } catch {}
+      const g = gloss(entry);
+      if (this.wordState.ann && g && this.wordState.ann.gloss !== g) this.updateAnn(this.wordState.ann.id, { gloss: g });
+    }
+    if (req !== this.wordReq) return;
+    this.renderWordCard({ entry, error });
+    this.placeWordCard();
+  }
+
+  placeWordCard() {
+    const card = $('.r-word', this.el);
+    if (!card || card.hidden) return;
+    const docked = innerWidth < 720;
+    card.classList.toggle('docked', docked);
+    const b = this.wordState.box;
+    card.classList.toggle('dock-top', docked && b && (b.top + b.bottom) / 2 > innerHeight * 0.52);
+    if (docked) { card.style.left = card.style.top = ''; return; }
+    placeNear(card, this.wordState.box, { prefer: 'below', gap: 12 });
+  }
+
+  renderWordCard({ loading = false, entry = null, error = null } = {}) {
+    const card = $('.r-word', this.el);
+    const st = this.wordState;
+    const lang = state.settings.meaningLang || 'hi';
+    const head = (w, phon) => `
+      <header class="w-head">
+        ${st.history.length ? `<button class="icon-btn sm" data-w="back" aria-label="Back to ${esc(st.history[st.history.length - 1])}">${icon('back')}</button>` : ''}
+        <div class="w-title"><h3 class="w-word">${esc(w)}</h3>${phon ? `<span class="w-phon">${esc(phon)}</span>` : ''}</div>
+        <button class="icon-btn sm" data-w="say" aria-label="Say it aloud"${loading ? ' disabled' : ''}>${icon('speak')}</button>
+        <button class="icon-btn sm" data-w="close" aria-label="Close">${icon('close')}</button>
+      </header>`;
+    const ctx = st.context && st.context.word ? `<blockquote class="w-ctx"><span class="w-ctx-label">In this book</span>${esc(st.context.before)}<mark>${esc(st.context.word)}</mark>${esc(st.context.after)}</blockquote>` : '';
+    const langPick = `<label class="w-lang">${icon('globe')}<span class="sr-only">Meaning in</span><select data-w="lang" aria-label="Second meaning in">${MEANING_LANGS.map(([c, n]) => `<option value="${c}"${c === lang ? ' selected' : ''}>${c === 'off' ? 'No translation' : n}</option>`).join('')}</select></label>`;
+    const web = `<a class="btn ghost sm" href="https://www.google.com/search?q=${encodeURIComponent((st.word) + ' meaning')}" target="_blank" rel="noopener">${icon('search')}Web</a>`;
+    if (loading) {
+      card.innerHTML = `${head(st.word, '')}<div class="w-body" aria-busy="true"><div class="w-skel"><i></i><i></i><i style="width:62%"></i></div>${ctx}</div>`;
+    } else if (error || !entry || entry.missing) {
+      const msg = error?.offline
+        ? 'You are offline, and this word has not been looked up on this device before. It will work once you are back online.'
+        : error ? 'The dictionary did not answer. Check your connection and try again.' : `No meaning found for “${esc(st.word)}”. It may be a name or a rare spelling.`;
+      card.innerHTML = `${head(st.word, '')}<div class="w-body"><p class="w-empty">${msg}</p>${ctx}</div>
+        <footer class="w-foot">${error ? `<button class="btn solid sm" data-w="retry">${icon('sync')}Try again</button>` : ''}${web}</footer>`;
+    } else {
+      const tr = entry.translation;
+      const trLine = tr ? `<p class="w-tr"><span class="w-tr-label">${esc(entry.native !== 'en' ? 'English' : langName(tr.lang))}</span><span class="w-tr-words" lang="${esc(tr.lang)}">${tr.words.map(esc).join(', ')}</span></p>` : '';
+      const means = entry.meanings.map((m) => `
+        <div class="w-pos">${m.pos ? `<h4>${esc(m.pos)}</h4>` : ''}
+          <ol>${m.defs.map((d) => `<li>${esc(d.d)}${d.ex ? `<q>${esc(d.ex)}</q>` : ''}</li>`).join('')}</ol>
+        </div>`).join('');
+      const syn = entry.synonyms?.length ? `<div class="w-syn"><span>Similar</span>${entry.synonyms.map((x) => `<button class="chip" data-syn="${esc(x)}">${esc(x)}</button>`).join('')}</div>` : '';
+      const marked = st.ann ? `<button class="btn ghost sm" data-w="unmark">${icon('trash')}Unmark</button>` : '';
+      card.innerHTML = `${head(entry.word || st.word, entry.phonetic)}
+        <div class="w-body">${trLine}${means || ''}${ctx}${syn}</div>
+        <footer class="w-foot">${langPick}<button class="btn ghost sm" data-w="copy">${icon('copy')}Copy</button>${marked}${web}</footer>`;
+      this.wordEntry = entry;
+    }
+    card.onclick = async (e) => {
+      e.stopPropagation();
+      const act = e.target.closest('[data-w]')?.dataset.w;
+      const syn = e.target.closest('[data-syn]')?.dataset.syn;
+      if (syn) { this.showMeaning(syn, st.box, { history: [...st.history, st.word] }); return; }
+      if (act === 'close') this.hideWordCard();
+      if (act === 'say' && this.wordEntry) sayWord(this.wordEntry);
+      if (act === 'retry') this.showMeaning(st.word, st.box, { anchor: st.anchor, context: st.context, ann: st.ann, history: st.history });
+      if (act === 'back') { const h = [...st.history]; const prev = h.pop(); this.showMeaning(prev, st.box, { history: h }); }
+      if (act === 'copy' && this.wordEntry) {
+        const en = this.wordEntry;
+        const txt = [en.word, en.translation ? `${langName(en.translation.lang)}: ${en.translation.words.join(', ')}` : '', ...en.meanings.map((m) => `${m.pos}: ${m.defs[0]?.d || ''}`)].filter(Boolean).join('\n');
+        await copyText(txt);
+        toast('Meaning copied');
+      }
+      if (act === 'unmark' && st.ann) {
+        const a = st.ann;
+        st.ann = null;
+        await deleteAnnotation(a.id);
+        this.anns = this.anns.filter((x) => x.id !== a.id);
+        this.engine.setAnnotations(this.anns);
+        this.hideWordCard();
+        toast('Word unmarked');
+      }
+    };
+    const sel = card.querySelector('[data-w="lang"]');
+    if (sel) sel.onchange = () => {
+      setSettings({ meaningLang: sel.value });
+      this.showMeaning(st.word, st.box, { anchor: null, context: st.context, ann: st.ann, history: st.history });
+    };
   }
 
   async createHighlight(color, { quiet = false } = {}) {
@@ -670,6 +876,7 @@ class Reader {
   openAnnotation(id, rect) {
     const ann = this.anns.find((a) => a.id === id);
     if (!ann) return;
+    if (ann.type === 'word') { this.showMeaning(ann.text, rect, { ann }); return; }
     this.showPop('ann', { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right }, ann);
   }
 
@@ -745,6 +952,7 @@ class Reader {
         <button role="tab" data-tab="contents">Contents</button>
         <button role="tab" data-tab="notes">Notes</button>
         <button role="tab" data-tab="search">Search</button>
+        <button role="tab" data-tab="words">Words</button>
       </div>
       <div class="panel-body"></div>`, onClose: () => { this.panel = null; this.searchAbort?.abort(); this.engine?.clearSearch?.(); } });
     this.panel = s;
@@ -763,6 +971,7 @@ class Reader {
     const body = s.body.querySelector('.panel-body');
     if (this.panelTab === 'contents') this.renderContents(body);
     else if (this.panelTab === 'notes') this.renderNotes(body);
+    else if (this.panelTab === 'words') this.renderWords(body);
     else this.renderSearch(body);
   }
 
@@ -799,13 +1008,14 @@ class Reader {
 
   renderNotes(body) {
     const filter = this.notesFilter || 'all';
-    const list = this.anns.filter((a) => filter === 'all' || a.type === filter || (filter === 'note' && a.note));
+    const anns = this.anns.filter((a) => a.type !== 'word');
+    const list = anns.filter((a) => filter === 'all' || a.type === filter || (filter === 'note' && a.note));
     const counts = { highlight: 0, pin: 0, bookmark: 0 };
-    this.anns.forEach((a) => { counts[a.type] = (counts[a.type] || 0) + 1; });
+    anns.forEach((a) => { counts[a.type] = (counts[a.type] || 0) + 1; });
     const label = (a) => (this.doc.kind === 'paged' ? `Page ${(a.page ?? 0) + 1}` : this.engine.locLabel({ chapter: a.chapter }));
     body.innerHTML = `
       <div class="chips">
-        ${[['all', `All ${this.anns.length}`], ['highlight', `Highlights ${counts.highlight}`], ['pin', `Pins ${counts.pin}`], ['bookmark', `Bookmarks ${counts.bookmark}`]].map(([k, l]) => `<button class="chip${filter === k ? ' on' : ''}" data-filter="${k}">${l}</button>`).join('')}
+        ${[['all', `All ${anns.length}`], ['highlight', `Highlights ${counts.highlight}`], ['pin', `Pins ${counts.pin}`], ['bookmark', `Bookmarks ${counts.bookmark}`]].map(([k, l]) => `<button class="chip${filter === k ? ' on' : ''}" data-filter="${k}">${l}</button>`).join('')}
       </div>
       ${list.length ? `<ul class="notes">${list.map((a) => `
         <li class="note-item" data-id="${a.id}">
@@ -836,6 +1046,32 @@ class Reader {
         if (ex === 'copy') { await copyText(md); toast('Notes copied'); }
         else download(new Blob([md], { type: 'text/markdown' }), `${this.book.title.replace(/[^\w\- ]+/g, '').trim() || 'notes'} - notes.md`);
       }
+    };
+  }
+
+  renderWords(body) {
+    const words = this.anns.filter((a) => a.type === 'word').sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    const label = (a) => (this.doc.kind === 'paged' ? `Page ${(a.page ?? 0) + 1}` : this.engine.locLabel({ chapter: a.chapter }));
+    body.innerHTML = words.length ? `
+      <p class="muted small">Words you looked up in this book. They stay underlined on the page; tap one there to see its meaning again.</p>
+      <ul class="notes words-list">${words.map((a) => `
+        <li class="note-item" data-id="${a.id}">
+          <button class="note-jump" data-word="${a.id}">
+            <span class="note-loc">${esc(label(a))}</span>
+            <span class="word-line"><strong>${esc(a.text)}</strong>${a.gloss ? `<span>${esc(a.gloss)}</span>` : ''}</span>
+          </button>
+          <span class="note-acts"><button class="icon-btn sm" data-del="${a.id}" aria-label="Unmark ${esc(a.text)}">${icon('trash')}</button></span>
+        </li>`).join('')}</ul>`
+      : `<div class="empty-mini">${icon('dict')}<p>Choose Meaning in the toolbar, then tap any word. Its meaning opens right there, and the word stays marked so you can find it again.</p></div>`;
+    body.onclick = async (e) => {
+      const id = e.target.closest('[data-word]')?.dataset.word;
+      const del = e.target.closest('[data-del]')?.dataset.del;
+      if (del) { await deleteAnnotation(del); this.anns = this.anns.filter((x) => x.id !== del); this.engine.setAnnotations(this.anns); this.renderWords(body); return; }
+      const a = id && this.anns.find((x) => x.id === id);
+      if (!a) return;
+      this.panel?.close();
+      this.jumpTo(a);
+      setTimeout(() => this.showMeaning(a.text, { top: innerHeight / 2, bottom: innerHeight / 2, left: innerWidth / 2, right: innerWidth / 2 }, { ann: a }), 450);
     };
   }
 
@@ -1095,13 +1331,24 @@ class Reader {
   }
 }
 
+// A one-line meaning for lists: the translation, else the first definition.
+function gloss(entry) {
+  if (!entry || entry.missing) return '';
+  const tr = entry.translation?.words?.slice(0, 2).join(', ');
+  const d = entry.meanings?.[0]?.defs?.[0]?.d || '';
+  return (tr ? tr + (d ? ' · ' : '') : '') + (d.length > 90 ? d.slice(0, 88) + '…' : d);
+}
+
 function exportMarkdown(book, anns, label) {
   const lines = [`# ${book.title}`, book.author ? `_${book.author}_` : '', '', `Notes from Margin · ${new Date().toLocaleDateString()}`, ''];
+  const words = anns.filter((a) => a.type === 'word');
+  anns = anns.filter((a) => a.type !== 'word');
   for (const a of anns) {
     if (a.type === 'highlight') lines.push(`> ${a.text}`, '', `— ${label(a)}${a.note ? `\n\n${a.note}` : ''}`, '');
     else if (a.type === 'pin') lines.push(`- Pin, ${label(a)}: ${a.note || '(no note)'}`, '');
     else lines.push(`- Bookmark, ${label(a)}`, '');
   }
+  if (words.length) lines.push('## Words I looked up', '', ...words.map((w) => `- **${w.text}**${w.gloss ? `: ${w.gloss}` : ''}`), '');
   return lines.filter((l, i, arr) => !(l === '' && arr[i - 1] === '')).join('\n');
 }
 

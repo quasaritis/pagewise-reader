@@ -333,7 +333,7 @@ export class FlowEngine {
     this.content.querySelectorAll('.pin-inline').forEach((p) => p.remove());
     this.content.normalize();
     const mine = this.annotations.filter((a) => a.chapter === this.chapter);
-    for (const a of mine.filter((x) => x.type === 'highlight').sort((x, y) => y.start - x.start)) this.wrap(a);
+    for (const a of mine.filter((x) => x.type === 'highlight' || x.type === 'word').sort((x, y) => y.start - x.start)) this.wrap(a);
     for (const a of mine.filter((x) => x.type === 'pin').sort((x, y) => y.start - x.start)) {
       const r = this.rangeFor(a.start, a.start);
       if (!r) continue;
