@@ -36,6 +36,15 @@ Supabase project `pagewise-reader`. The Edge Function sources are in `supabase/f
 3. Supabase dashboard → Authentication → Sign In / Providers → Google: paste the client ID and secret, enable.
 4. Supabase dashboard → Authentication → URL Configuration: set Site URL to `https://read.byditorsstudio.shop` and add `https://read.byditorsstudio.shop/**` and `https://pagewise-reader-three.vercel.app/**` to Redirect URLs.
 
+## Android app
+
+`android/` is a Trusted Web Activity: a small Android app that opens the live site full screen in Chrome (no address bar), so sign-in, books and updates are the same as on the web. GitHub Actions (`.github/workflows/android.yml`) builds and signs it on every change under `android/` and publishes it on the Releases page.
+
+- Download the newest build: https://github.com/quasaritis/pagewise-reader/releases/latest/download/Margin.apk
+- Signing uses the repository secrets `ANDROID_KEYSTORE_B64` and `ANDROID_KEYSTORE_PASSWORD`. Keep the same key forever: a different key means phones cannot update the app over the old one.
+- `.well-known/assetlinks.json` holds the key's SHA-256 fingerprint; it is what lets Android show the site without the browser bar.
+- iPhone: open the site in Safari → Share → Add to Home Screen. (An App Store app needs a paid Apple developer account.)
+
 ## Deploys
 
 The Vercel project `pagewise-reader` (team byditors) is linked to this repository: every push to `main` goes live. The custom domain needs a DNS record at GoDaddy: CNAME `read` → `cname.vercel-dns.com`.
