@@ -41,8 +41,8 @@ export function renderWelcome(root, { onGuest }) {
       <div class="wordmark">${wordmark()}</div>
       <h1>Every book you own, <span class="nw"><span class="stroke">one shelf</span>.</span></h1>
       <p>PDFs, EPUBs, manga and comics, on your phone and your computer. Highlight, pin notes, and pick up exactly where you stopped.</p>
-      <button class="btn ghost block" data-google style="min-height:52px">${icon('google')}Continue with Google</button>
-      <div class="or">or with email</div>
+      <button class="btn ghost block" data-google style="min-height:52px" hidden>${icon('google')}Continue with Google</button>
+      <div class="or" data-google-or hidden>or with email</div>
       <form novalidate>
         <label class="field" data-name hidden><span>Your name</span><input name="name" autocomplete="name" placeholder="What should we call you?"></label>
         <label class="field"><span>Email</span><input name="email" type="email" autocomplete="email" inputmode="email" required></label>
@@ -56,6 +56,8 @@ export function renderWelcome(root, { onGuest }) {
   </div>`;
   const s = root.firstElementChild;
   const form = s.querySelector('form');
+  // Show Google only once it is switched on for this project, so there is never a button that cannot work.
+  googleAvailable().then((ok) => { if (ok) s.querySelectorAll('[data-google], [data-google-or]').forEach((el) => { el.hidden = false; }); });
   const err = s.querySelector('.form-error');
   const submit = form.querySelector('[type=submit]');
   const showErr = (m) => { err.textContent = m; err.hidden = !m; };
