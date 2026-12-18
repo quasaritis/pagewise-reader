@@ -181,7 +181,7 @@ export async function renderSettings(root, nav) {
     ${installed ? '' : `<section class="card install-card" ${window.__installPrompt || /iphone|ipad|android/i.test(navigator.userAgent) ? '' : 'hidden'}>
       <h2>Install Margin</h2>
       <p class="muted">Put Margin on your home screen or dock. It opens full screen, works offline, and opens book files directly.</p>
-      <div class="row-end" style="justify-content:flex-start"><button class="btn solid sm" data-a="install">${icon('install')}Install app</button></div>
+      <div class="row-end" style="justify-content:flex-start">${/android/i.test(navigator.userAgent) ? `<a class="btn solid sm" href="${ANDROID_APK}" rel="noopener">${icon('install')}Download Android app</a><button class="btn ghost sm" data-a="install">Add to home screen</button>` : `<button class="btn solid sm" data-a="install">${icon('install')}Install app</button>`}</div>
     </section>`}
 
     <section class="card">
@@ -342,6 +342,8 @@ async function restoreBackup(file) {
 }
 
 /* ---------------- install ---------------- */
+// Newest signed build from the repository's Releases page (built by .github/workflows/android.yml).
+export const ANDROID_APK = 'https://github.com/quasaritis/pagewise-reader/releases/latest/download/Margin.apk';
 export function installApp() {
   const p = window.__installPrompt;
   if (p) {

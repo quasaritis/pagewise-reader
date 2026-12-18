@@ -876,3 +876,5 @@ body.reading .toasts { bottom: calc(128px + var(--safe-b)); }
 .w-pos ol li::marker { font-weight: 650; color: var(--ink-2); }
 .r-word.docked.dock-top { top: calc(8px + env(safe-area-inset-top, 0px)); bottom: auto; transform-origin: 50% 0; }
 @starting-style { .r-word.docked.dock-top { transform: translateY(-105%); } }
+
+a.btn { text-decoration: none; }
