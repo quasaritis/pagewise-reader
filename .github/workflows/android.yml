@@ -53,7 +53,7 @@ jobs:
           VERSION_CODE: ${{ github.run_number }}
         run: |
           gradle -p android assembleRelease --no-daemon --stacktrace
-          cp android/app/build/outputs/apk/release/app-release.apk Margin.apk
+          cp android/app/build/outputs/apk/release/app-release*.apk Margin.apk
           ls -l Margin.apk
           AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -1)
           "$AAPT" dump badging Margin.apk | grep -E "^(package|sdkVersion|targetSdkVersion|application-label|launchable-activity)"
@@ -66,7 +66,18 @@ jobs:
           want=$(python3 -c "import json;print(json.load(open('.well-known/assetlinks.json'))[0]['target']['sha256_cert_fingerprints'][0].replace(':','').lower())")
           grep -qi "SHA-256 digest: $want" certs.txt || { echo "::error::APK certificate does not match .well-known/assetlinks.json"; exit 1; }
 
+      - name: Hand over unsigned build (no key in this repository's secrets)
+        if: steps.key.outputs.file == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A private draft release that holds the unsigned APK until it is signed and released by hand.
+          gh release delete android-unsigned --yes --cleanup-tag 2>/dev/null || true
+          mv Margin.apk Margin-unsigned.apk
+          gh release create android-unsigned Margin-unsigned.apk --draft --title "Unsigned Android build ${{ github.run_number }}" --notes "Not installable: sign it with the Margin key, then release it."
+
       - uses: actions/upload-artifact@v4
+        if: steps.key.outputs.file != ''
         with:
           name: Margin-apk
           path: Margin.apk
