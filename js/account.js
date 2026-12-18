@@ -38,7 +38,7 @@ export function renderWelcome(root, { onGuest }) {
     </div>
     <div class="welcome-form">
       <div class="wordmark">${wordmark()}</div>
-      <h1>Every book you own, <span class="stroke">one shelf</span>.</h1>
+      <h1>Every book you own, <span class="nw"><span class="stroke">one shelf</span>.</span></h1>
       <p>PDFs, EPUBs, manga and comics, on your phone and your computer. Highlight, pin notes, and pick up exactly where you stopped.</p>
       <button class="btn ghost block" data-google style="min-height:52px">${icon('google')}Continue with Google</button>
       <div class="or">or with email</div>
