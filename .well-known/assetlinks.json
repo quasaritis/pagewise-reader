@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "studio.byditors.margin",
+      "sha256_cert_fingerprints": [
+        "A2:6D:9B:EF:83:43:17:59:32:7A:52:E4:69:D0:EA:1B:92:1B:2E:5D:04:CC:F5:DA:A7:BE:18:AF:B4:C5:60:67"
+      ]
+    }
+  }
+]

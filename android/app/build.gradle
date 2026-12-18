@@ -1,0 +1,53 @@
+plugins {
+    id 'com.android.application'
+}
+
+// The site the app opens. Change it here and in res/values/strings.xml together.
+def appHost = 'pagewise-reader-three.vercel.app'
+
+android {
+    namespace 'studio.byditors.margin'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'studio.byditors.margin'
+        minSdk 21
+        targetSdk 34
+        versionCode((System.getenv('VERSION_CODE') ?: '1').toInteger())
+        versionName "1.${System.getenv('VERSION_CODE') ?: '0'}"
+        manifestPlaceholders = [hostName: appHost, launchUrl: "https://${appHost}/#library"]
+    }
+
+    signingConfigs {
+        release {
+            def ks = System.getenv('KEYSTORE_FILE')
+            if (ks) {
+                storeFile file(ks)
+                storePassword System.getenv('KEYSTORE_PASSWORD')
+                keyAlias System.getenv('KEY_ALIAS') ?: 'margin'
+                keyPassword System.getenv('KEYSTORE_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig System.getenv('KEYSTORE_FILE') ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}
+
+dependencies {
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.5.0'
+}
