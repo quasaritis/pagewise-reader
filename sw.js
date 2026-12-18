@@ -1,5 +1,5 @@
 // Margin service worker: the app opens offline. Books themselves live in IndexedDB, not here.
-const VERSION = 'margin-v3';
+const VERSION = 'margin-v4';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css', 'fonts/fonts.css',
   'js/app.js', 'js/util.js', 'js/db.js', 'js/store.js', 'js/icons.js', 'js/ui.js', 'js/formats.js', 'js/paged.js', 'js/flow.js',
@@ -27,11 +27,15 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== location.origin) return; // libraries, Supabase and book downloads go straight to the network
+  if (url.pathname.endsWith('.apk')) return; // the Android app download is never cached
 
   if (req.mode === 'navigate') {
     e.respondWith(fetch(req).then((res) => {
-      const copy = res.clone();
-      caches.open(VERSION).then((c) => c.put('index.html', copy));
+      // Keep only real pages as the offline copy, never a download.
+      if (res.ok && (res.headers.get('content-type') || '').includes('text/html')) {
+        const copy = res.clone();
+        caches.open(VERSION).then((c) => c.put('index.html', copy));
+      }
       return res;
     }).catch(() => caches.match('index.html')));
     return;
