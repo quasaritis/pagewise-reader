@@ -40,8 +40,9 @@ Supabase project `pagewise-reader`. The Edge Function sources are in `supabase/f
 
 `android/` is a Trusted Web Activity: a small Android app that opens the live site full screen in Chrome (no address bar), so sign-in, books and updates are the same as on the web. GitHub Actions (`.github/workflows/android.yml`) builds and signs it on every change under `android/` and publishes it on the Releases page.
 
-- Download the newest build: https://github.com/quasaritis/pagewise-reader/releases/latest/download/Margin.apk
-- Signing uses the repository secrets `ANDROID_KEYSTORE_B64` and `ANDROID_KEYSTORE_PASSWORD`. Keep the same key forever: a different key means phones cannot update the app over the old one.
+- Download: https://pagewise-reader-three.vercel.app/Margin.apk (also `/Margin.apk` on the custom domain). Android 7.0 or newer.
+- The signed APK is the file `Margin.apk` at the root of this repository, so Vercel serves it with the site.
+- To sign builds automatically, add the repository secrets `ANDROID_KEYSTORE_B64` and `ANDROID_KEYSTORE_PASSWORD`; the workflow then publishes each build on the Releases page too. Without them it leaves an unsigned build in a draft release. Keep the same key forever: a different key means phones cannot update the app over the old one.
 - `.well-known/assetlinks.json` holds the key's SHA-256 fingerprint; it is what lets Android show the site without the browser bar.
 - iPhone: open the site in Safari → Share → Add to Home Screen. (An App Store app needs a paid Apple developer account.)
 
