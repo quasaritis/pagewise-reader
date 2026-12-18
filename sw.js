@@ -1,5 +1,5 @@
 // Margin service worker: the app opens offline. Books themselves live in IndexedDB, not here.
-const VERSION = 'margin-v4';
+const VERSION = 'margin-v5';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css', 'fonts/fonts.css',
   'js/app.js', 'js/util.js', 'js/db.js', 'js/store.js', 'js/icons.js', 'js/ui.js', 'js/formats.js', 'js/paged.js', 'js/flow.js',
@@ -15,17 +15,41 @@ self.addEventListener('install', (e) => {
 
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
-    for (const k of await caches.keys()) if (k !== VERSION) await caches.delete(k);
+    for (const k of await caches.keys()) if (k !== VERSION && k !== SHARE) await caches.delete(k);
     await self.clients.claim();
   })());
 });
+
+// Files shared to Margin from other apps (Android share sheet) arrive as a POST to ./share-target.
+// They wait in a cache until the page picks them up, then the page opens with ?shared=1.
+const SHARE = 'margin-share';
+const EXT = { 'application/pdf': 'pdf', 'application/epub+zip': 'epub', 'application/zip': 'zip', 'application/vnd.rar': 'rar',
+  'application/x-rar-compressed': 'rar', 'application/x-7z-compressed': '7z', 'application/x-tar': 'tar', 'text/plain': 'txt',
+  'text/markdown': 'md', 'text/html': 'html' };
+async function receiveShare(req) {
+  try {
+    const form = await req.formData();
+    const files = form.getAll('books').filter((f) => f && typeof f === 'object' && f.size);
+    const cache = await caches.open(SHARE);
+    let n = 0;
+    for (const f of files) {
+      let name = f.name || 'Shared book';
+      if (!/\.[a-z0-9]{2,5}$/i.test(name) && EXT[f.type]) name += '.' + EXT[f.type];
+      await cache.put(`./__shared/${Date.now()}-${n++}`, new Response(f, { headers: { 'content-type': f.type || 'application/octet-stream', 'x-name': encodeURIComponent(name) } }));
+    }
+    return Response.redirect(n ? './?shared=1#library' : './#library', 303);
+  } catch {
+    return Response.redirect('./#library', 303);
+  }
+}
 
 self.addEventListener('message', (e) => { if (e.data === 'skip') self.skipWaiting(); });
 
 self.addEventListener('fetch', (e) => {
   const req = e.request;
-  if (req.method !== 'GET') return;
   const url = new URL(req.url);
+  if (req.method === 'POST' && url.origin === location.origin && url.pathname.endsWith('/share-target')) { e.respondWith(receiveShare(req)); return; }
+  if (req.method !== 'GET') return;
   if (url.origin !== location.origin) return; // libraries, Supabase and book downloads go straight to the network
   if (url.pathname.endsWith('.apk')) return; // the Android app download is never cached
 

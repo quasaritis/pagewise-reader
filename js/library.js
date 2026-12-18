@@ -441,6 +441,27 @@ export function libraryListeners(rerender) {
   on('books', debounce(rerender, 60));
 }
 
+// Files shared to Margin from another app: the service worker parks them in a cache (see sw.js).
+export async function consumeSharedFiles() {
+  const url = new URL(location.href);
+  if (!url.searchParams.has('shared')) return [];
+  url.searchParams.delete('shared');
+  history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+  if (!('caches' in window)) return [];
+  const cache = await caches.open('margin-share');
+  const files = [];
+  for (const req of await cache.keys()) {
+    const res = await cache.match(req);
+    if (res) {
+      const blob = await res.blob();
+      files.push(new File([blob], decodeURIComponent(res.headers.get('x-name') || 'Shared book'), { type: blob.type }));
+    }
+    await cache.delete(req);
+  }
+  if (!files.length) { toast('Nothing to open in what was shared.'); return []; }
+  return importFiles(files);
+}
+
 // Share target and "open with": files handed to the installed app.
 export async function consumeLaunchFiles() {
   if ('launchQueue' in window) {

@@ -1,7 +1,7 @@
 // The reading room: one screen that hosts either engine plus every reading tool.
 import { $, esc, clamp, debounce, fmtDuration, copyText, reducedMotion, isTouch, uid, download } from './util.js';
 import { icon } from './icons.js';
-import { toast, sheet, promptBox, placeNear, closeTopSheet } from './ui.js';
+import { toast, sheet, promptBox, placeNear, closeTopSheet, trackOverlay } from './ui.js';
 import { state, getBook, updateBook, getFile, annotationsFor, saveAnnotation, deleteAnnotation, logReading, setSettings, on } from './store.js';
 import { openDocument } from './formats.js';
 import { PagedEngine } from './paged.js';
@@ -631,6 +631,9 @@ class Reader {
     const c = $('.r-word', this.el);
     if (!c || c.hidden) return;
     c.hidden = true;
+    const release = this.wordBack;
+    this.wordBack = null;
+    release?.();
     this.wordReq = (this.wordReq || 0) + 1;
     this.el.querySelectorAll('.word-live').forEach((n) => n.classList.remove('word-live'));
   }
@@ -740,6 +743,7 @@ class Reader {
       if (s) this.wordState.context = s;
     }
     this.renderWordCard({ loading: true });
+    if (card.hidden || !this.wordBack) this.wordBack = trackOverlay(() => this.hideWordCard());
     card.hidden = false;
     this.placeWordCard();
     let entry = null, error = null;

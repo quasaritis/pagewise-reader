@@ -1,11 +1,11 @@
 // The shell: theme, navigation, routing between library, discover, reading stats, settings and the reader.
 import { $, debounce, fmtDuration, dayKey } from './util.js';
 import { icon } from './icons.js';
-import { toast, closeTopSheet } from './ui.js';
+import { toast, closeTopSheet, dropOverlays, forgetOverlays } from './ui.js';
 import { state, loadState, on, setGuest } from './store.js';
 import { db } from './db.js';
 import { initAuth } from './cloud.js';
-import { renderLibrary, enableDrop, consumeLaunchFiles, pickFiles } from './library.js';
+import { renderLibrary, enableDrop, consumeLaunchFiles, consumeSharedFiles, pickFiles } from './library.js';
 import { renderDiscover } from './discover.js';
 import { renderStats } from './stats.js';
 import { renderWelcome, renderSettings, wordmark, avatar } from './account.js';
@@ -36,7 +36,8 @@ const route = () => {
   const [name = 'library', id = '', extra = ''] = location.hash.replace(/^#\/?/, '').split('/');
   return { name: name || 'library', id: decodeURIComponent(id), extra: decodeURIComponent(extra) };
 };
-export function nav(name, id, extra) {
+export async function nav(name, id, extra) {
+  await dropOverlays();
   const hash = `#${name}${id ? `/${encodeURIComponent(id)}` : ''}${extra ? `/${encodeURIComponent(extra)}` : ''}`;
   if (location.hash === hash) render();
   else location.hash = hash;
@@ -77,15 +78,15 @@ function needsWelcome() { return !state.user && !state.guest; }
 
 async function render() {
   const r = route();
+  forgetOverlays();
   if (r.name !== 'read' && readerOpen()) await closeReader();
-  closeTopSheet();
 
   if (r.name === 'welcome' || needsWelcome()) {
     if (r.name !== 'welcome' && needsWelcome()) { history.replaceState(null, '', '#welcome'); }
     shellBuilt = false;
     current = 'welcome';
     document.title = 'Margin';
-    renderWelcome(appEl, { onGuest: () => nav('library') });
+    renderWelcome(appEl, { onGuest: () => { history.replaceState(null, '', '#library'); render(); } });
     return;
   }
   if (!shellBuilt) buildShell();
@@ -97,7 +98,8 @@ async function render() {
     current = 'read';
     await openReader(r.id, readerRoot, {
       annId: r.extra,
-      onExit: () => {
+      onExit: async () => {
+        await dropOverlays();
         if (route().name !== 'read') return;
         if (back) history.back();
         else { history.replaceState(null, '', '#library'); render(); }
@@ -162,6 +164,8 @@ async function boot() {
 
   enableDrop();
   consumeLaunchFiles();
+  // A single book shared from another app opens straight away.
+  consumeSharedFiles().then((added) => { if (added?.length === 1 && added[0]?.id) nav('read', added[0].id); }).catch(() => toast('Could not open the shared file.'));
 
   // Keyboard: "o" opens files from anywhere outside the reader.
   addEventListener('keydown', (e) => {

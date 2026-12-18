@@ -2,6 +2,8 @@
 <resources>
     <string name="app_name">Margin</string>
     <string name="display_mode">default</string>
+    <!-- Must match share_target in the site's manifest.webmanifest: files shared to the app are POSTed there. -->
+    <string name="share_target" translatable="false">{\"action\":\"https://pagewise-reader-three.vercel.app/share-target\",\"method\":\"POST\",\"enctype\":\"multipart/form-data\",\"params\":{\"title\":\"title\",\"text\":\"text\",\"url\":\"url\",\"files\":[{\"name\":\"books\",\"accept\":[\"application/pdf\",\".pdf\",\"application/epub+zip\",\".epub\",\".cbz\",\".cbr\",\".cb7\",\".cbt\",\"application/zip\",\".zip\",\"application/vnd.rar\",\"application/x-rar-compressed\",\".rar\",\"application/x-7z-compressed\",\".7z\",\"application/x-tar\",\".tar\",\"text/plain\",\".txt\",\"text/markdown\",\".md\",\"text/html\",\".html\",\".fb2\",\"application/octet-stream\"]}]}}</string>
     <string name="asset_statements" translatable="false">
         [{
             \"relation\": [\"delegate_permission/common.handle_all_urls\"],
