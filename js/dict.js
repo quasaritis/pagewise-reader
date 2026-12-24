@@ -213,3 +213,33 @@ export function sayWord(entry) {
     a.play().catch(speakIt);
   } else speakIt();
 }
+
+// A whole passage, sent in sentence-sized pieces because the service takes 500 bytes at a time.
+export const passageLang = (text) => {
+  const letters = text.match(/\p{L}/gu) || [];
+  const latin = letters.filter((c) => /\p{Script=Latin}/u.test(c)).length;
+  return latin * 2 >= letters.length ? 'en' : scriptLang(letters.find((c) => !/\p{Script=Latin}/u.test(c)) || '') || 'en';
+};
+const bytes = (s) => new TextEncoder().encode(s).length;
+export async function translatePassage(text, from, to) {
+  const key = `tr:${from}:${to}:${text}`;
+  const hit = await db.kvGet(key);
+  if (hit) return hit;
+  const parts = [];
+  for (const sentence of text.match(/[^.!?।]+[.!?।]*["'”’)\]]*\s*/g) || [text]) {
+    for (const bit of bytes(sentence) > 440 ? sentence.split(/(?<=\s)/) : [sentence]) {
+      const last = parts.length - 1;
+      if (last >= 0 && bytes(parts[last] + bit) <= 440) parts[last] += bit; else parts.push(bit);
+    }
+  }
+  const out = [];
+  for (const p of parts) {
+    const data = await getJSON(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(p.trim())}&langpair=${from}|${to}`, 12000);
+    const t = stripHtml(data?.responseData?.translatedText);
+    if (!t || /MYMEMORY WARNING|QUERY LENGTH|INVALID (SOURCE|TARGET|LANGUAGE)/i.test(t)) throw Object.assign(new Error('translate'), { limit: /WARNING/i.test(t) });
+    out.push(t);
+  }
+  const done = out.join(' ');
+  db.kvSet(key, done).catch(() => {});
+  return done;
+}

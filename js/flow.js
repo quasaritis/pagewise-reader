@@ -45,7 +45,7 @@ export class FlowEngine {
       e.preventDefault();
       e.stopPropagation();
       const to = this.doc.resolveLink?.(a.dataset.link);
-      if (to) this.jumpToAnchor(to.chapter, to.anchor);
+      if (to) { this.host.onLeave?.(); this.jumpToAnchor(to.chapter, to.anchor); }
     });
     await document.fonts?.ready;
     this.mounted = true;

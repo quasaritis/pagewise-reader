@@ -20,6 +20,9 @@ export const DEFAULT_SETTINGS = {
   yearGoal: 0,              // books to finish this year; 0 is no goal
   ambientVolume: 45,        // background sounds, 5..100
   highlightColor: 'yellow',
+  penColor: 'blue',         // black | red | blue | green | marker
+  penSize: 1,               // 0 thin, 1 medium, 2 thick
+  speedWpm: 300,            // speed reading, 100..800
   meaningLang: 'hi',
   tapZones: true,
   warmth: 0,                // 0..60 warm night filter

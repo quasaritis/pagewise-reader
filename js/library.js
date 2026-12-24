@@ -1,5 +1,6 @@
 // The library: continue-reading hero, shelves, search, sort, and importing books.
 import { $, esc, fmtBytes, fmtDuration, fmtAgo, coverTone, debounce, h, dayKey, download } from './util.js';
+import { shelfNames, shelfSheet } from './shelves.js';
 import { rollPlan, planFor, planSheet } from './plan.js';
 import { icon } from './icons.js';
 import { toast, sheet, confirmBox, promptBox } from './ui.js';
@@ -52,6 +53,7 @@ function filtered() {
     if (view.shelf === 'finished' && b.status !== 'finished') return false;
     if (view.shelf === 'want' && b.status !== 'want') return false;
     if (view.shelf === 'favorite' && !b.favorite) return false;
+    if (view.shelf.startsWith('my:') && !b.shelves?.includes(view.shelf.slice(3))) return false;
     if (q && !`${b.title} ${b.author}`.toLowerCase().includes(q)) return false;
     return true;
   });
@@ -161,13 +163,17 @@ async function renderShelf(host, nav) {
     finished: state.books.filter((b) => b.status === 'finished').length,
     favorite: state.books.filter((b) => b.favorite).length,
   };
+  const mine = shelfNames();
+  if (view.shelf.startsWith('my:') && !mine.includes(view.shelf.slice(3))) view.shelf = 'all';
+  const tabs = [...SHELVES, ...mine.map((n) => [`my:${n}`, n])];
+  for (const n of mine) counts[`my:${n}`] = state.books.filter((b) => b.shelves?.includes(n)).length;
   host.innerHTML = `
     <div class="shelf-bar">
-      <div class="shelf-tabs" role="tablist" aria-label="Shelves">${SHELVES.map(([k, l]) => `<button class="shelf-tab" role="tab" data-shelf="${k}" aria-selected="${view.shelf === k}"><span>${l}</span><em>${counts[k]}</em></button>`).join('')}</div>
+      <div class="shelf-tabs" role="tablist" aria-label="Shelves">${tabs.map(([k, l]) => `<button class="shelf-tab" role="tab" data-shelf="${esc(k)}" aria-selected="${view.shelf === k}"><span>${esc(l)}</span><em>${counts[k]}</em></button>`).join('')}</div>
       <label class="lib-search">${icon('search')}<input type="search" placeholder="Search your books" value="${esc(view.q)}" aria-label="Search your books"></label>
       <span class="select-wrap"><select aria-label="Sort books">${SORTS.map(([k, l]) => `<option value="${k}" ${view.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select></span>
       <button class="icon-btn" data-layout aria-label="${view.layout === 'grid' ? 'Show as list' : 'Show as grid'}">${icon(view.layout === 'grid' ? 'rows' : 'grid')}</button>
-      <button class="btn solid sm" data-import="file">${icon('plus')}Add</button>
+      <button class="btn solid sm" data-add>${icon('plus')}Add</button>
     </div>
     <div class="books"></div>`;
   bindImports(host);
@@ -206,6 +212,7 @@ async function renderShelf(host, nav) {
       drawBooks();
       return;
     }
+    if (t.closest('[data-add]')) { addSheet(nav); return; }
     if (t.closest('[data-layout]')) {
       view.layout = view.layout === 'grid' ? 'list' : 'grid';
       localStorage.setItem('margin-layout', view.layout);
@@ -270,6 +277,7 @@ export async function openDetails(id, nav) {
     <div class="act-list">
       <button data-d="rate">${icon('review')}Rate and review on Margin</button>
       <button data-d="pin">${icon('pinTop')}${b.pinned ? 'Unpin from top of library' : 'Pin to top of library'}</button>
+      <button data-d="shelf">${icon('library')}${b.shelves?.length ? `On ${b.shelves.map((n) => `“${esc(n)}”`).join(', ')}` : 'Put on a shelf of your own'}</button>
       ${b.status !== 'finished' ? `<button data-d="plan">${icon('calendar')}${b.plan ? 'Change the finish date' : 'Finish by a date'}</button>` : ''}
       ${b.status !== 'want' ? `<button data-d="want">${icon('bookmark')}Move to Want to read</button>` : ''}
       ${b.status !== 'finished' ? `<button data-d="finish">${icon('check')}Mark as finished</button>` : `<button data-d="reread">${icon('refresh')}Read again from the start</button>`}
@@ -294,6 +302,7 @@ export async function openDetails(id, nav) {
     if (d === 'rate') { s.close(); const { rateLibraryBook } = await import('./books.js'); rateLibraryBook(b); }
     if (d === 'fav') { await updateBook(id, { favorite: !b.favorite }); toast(b.favorite ? 'Added to favourites' : 'Removed from favourites'); s.close(); }
     if (d === 'plan') { s.close(); planSheet(id); }
+    if (d === 'shelf') { s.close(); shelfSheet(id); }
     if (d === 'pin') { await updateBook(id, { pinned: !b.pinned }); toast(b.pinned ? 'Pinned to the top' : 'Unpinned'); s.close(); }
     if (d === 'want') { await updateBook(id, { status: 'want' }); toast('Moved to Want to read'); s.close(); }
     if (d === 'finish') { await updateBook(id, { status: 'finished', finishedAt: Date.now(), progress: 1 }); s.close(); toast('Marked as finished', { action: 'Rate it', duration: 6000, onAction: async () => { const { rateLibraryBook } = await import('./books.js'); rateLibraryBook(b); } }); }
@@ -343,6 +352,40 @@ function bindImports(root) {
     if (!k) return;
     inputs();
     (k === 'folder' ? folderInput : fileInput).click();
+  });
+}
+// Everything that can become a book, from one button.
+function addSheet(nav) {
+  const s = sheet({ title: 'Add to your library', body: `<div class="act-list add-list">
+    <button data-import="file">${icon('upload')}<span>Books, comics or pictures<small>PDF, EPUB, CBZ, CBR, ZIP, TXT and more</small></span></button>
+    <button data-import="folder">${icon('folder')}<span>A folder of pages<small>Its pictures become one book</small></span></button>
+    <button data-a="paste">${icon('edit')}<span>Paste text<small>An article, notes or a story, read like a book</small></span></button>
+    <button data-a="free">${icon('compass')}<span>Find free books<small>Classics you can keep</small></span></button>
+  </div>` });
+  bindImports(s.body);
+  s.body.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    s.close();
+    if (b.dataset.a === 'free') nav('discover');
+    if (b.dataset.a === 'paste') setTimeout(pasteSheet, 240);
+  });
+}
+function pasteSheet() {
+  const s = sheet({ title: 'Paste text', body: `<form class="paste">
+    <label class="field"><span>Title</span><input name="title" maxlength="120" placeholder="Taken from the first line if left empty"></label>
+    <label class="field"><span>Text</span><textarea name="text" rows="9" required placeholder="Paste or write here"></textarea></label>
+    <div class="row-end"><button class="btn solid">${icon('check')}Add to library</button></div></form>` });
+  s.body.querySelector('form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = e.target.text.value.trim();
+    if (!text) return;
+    const first = text.split('\n')[0].trim();
+    const title = e.target.title.value.trim() || (first.length > 60 ? `${first.slice(0, 58).replace(/\s+\S*$/, '')}…` : first);
+    s.close();
+    // One line break in pasted text nearly always means a new paragraph.
+    const body = /\n\s*\n/.test(text) ? text : text.replace(/\n+/g, '\n\n');
+    await importFiles([new File([body], `${title.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'Pasted text'}.txt`, { type: 'text/plain' })], { title, source: 'paste' });
   });
 }
 export function pickFiles() { inputs(); fileInput.click(); }

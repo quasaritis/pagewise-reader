@@ -13,6 +13,8 @@ import { FlowEngine } from './flow.js';
 import { ensureBookFile } from './cloud.js';
 import { celebrate } from './celebrate.js';
 import { Listener, openVoices, canStart } from './listen.js';
+import { bindInk, penBar, penClick, startInk } from './ink.js';
+import { translateSheet } from './translate.js';
 import { lookup, cachedMeaning, cleanWord, isWordChar, sentenceAround, sayWord, MEANING_LANGS, langName } from './dict.js';
 
 const COLORS = [
@@ -78,6 +80,8 @@ class Reader {
       onLocation: (loc) => this.onLocation(loc),
       onTurn: () => { this.session.turns++; this.session.pages++; this.touch(); },
       onRendered: () => {},
+      onLeave: () => this.leave(),
+      onCrop: (crop) => { b.view = { ...(b.view || {}), crop }; updateBook(b.id, { view: b.view }, { silent: true }); },
       onZoom: (z) => { const zl = $('.r-zoom-level', this.el); if (zl) zl.textContent = `${Math.round(z * 100)}%`; },
     };
     this.engine = this.doc.kind === 'paged' ? new PagedEngine(this.doc, b, settings, host) : new FlowEngine(this.doc, b, settings, host);
@@ -92,6 +96,7 @@ class Reader {
     this.engine.goTo(startLoc);
     this.bindChrome();
     this.bindStage();
+    if (this.doc.kind === 'paged') bindInk(this);
     this.startClock();
     this.keepAwake();
     this.renderToolbar();
@@ -122,6 +127,7 @@ class Reader {
         <div class="r-stage" tabindex="0" aria-label="Book pages"></div>
         <div class="r-filter" aria-hidden="true"></div>
         <div class="r-ruler" hidden aria-hidden="true"><div class="r-ruler-band"></div></div>
+        <button class="r-back" data-act="goback" hidden></button>
         <div class="r-loading" hidden><span class="r-loading-mark"></span><p></p></div>
       </div>
       <footer class="r-bottom">
@@ -160,12 +166,14 @@ class Reader {
   /* ---------------- toolbar ---------------- */
   renderToolbar() {
     const tools = $('.r-tools', this.el);
+    if (this.tool === 'draw') { tools.innerHTML = penBar(this); return; }
     const c = state.settings.highlightColor;
     const paged = this.doc?.kind === 'paged';
     const canText = this.doc && (this.doc.kind === 'reflow' || this.doc.type === 'pdf');
     tools.innerHTML = `
       ${canText ? `<button class="tool${this.tool === 'marker' ? ' on' : ''}" data-act="marker" aria-pressed="${this.tool === 'marker'}"><span class="swatch c-${c}"></span>${icon('marker')}<span>Highlight</span></button>` : ''}
       ${canText ? `<button class="tool tool-meaning${this.tool === 'meaning' ? ' on' : ''}" data-act="meaning" aria-pressed="${this.tool === 'meaning'}">${icon('dict')}<span>Meaning</span></button>` : ''}
+      ${paged ? `<button class="tool" data-act="draw">${icon('pen')}<span>Draw</span></button>` : ''}
       <button class="tool${this.tool === 'pin' ? ' on' : ''}" data-act="pin" aria-pressed="${this.tool === 'pin'}">${icon('pin')}<span>Pin note</span></button>
       ${canText ? `<button class="tool${this.speaking ? ' on' : ''}" data-act="speak">${icon(this.speaking ? 'stop' : 'speak')}<span>${this.speaking ? 'Stop' : 'Listen'}</span></button>` : ''}
       <button class="tool${ambientOn() ? ' on' : ''}" data-act="ambient">${icon('rain')}<span>Sounds</span></button>
@@ -177,6 +185,7 @@ class Reader {
   /* ---------------- chrome events ---------------- */
   bindChrome() {
     this.el.addEventListener('click', (e) => {
+      if (e.target.closest('.pen-bar')) { e.stopPropagation(); penClick(this, e); return; }
       const btn = e.target.closest('[data-act]');
       if (!btn) return;
       const a = btn.dataset.act;
@@ -190,6 +199,8 @@ class Reader {
         settings: () => this.openSettings(),
         marker: () => this.setTool(this.tool === 'marker' ? null : 'marker'),
         pin: () => this.setTool(this.tool === 'pin' ? null : 'pin'),
+        draw: () => this.setTool('draw'),
+        goback: () => this.goBack(),
         meaning: () => this.setTool(this.tool === 'meaning' ? null : 'meaning'),
         speak: () => (this.speaking ? this.stopSpeaking() : this.speak()),
         ambient: () => ambientSheet(() => { if (!this.closed) this.renderToolbar(); }),
@@ -214,6 +225,7 @@ class Reader {
     range.addEventListener('change', () => {
       this.scrubbing = false;
       tip.hidden = true;
+      this.leave();
       this.engine?.goTo(this.engine.locFromProgress(+range.value / 1000));
       this.touch();
     });
@@ -243,6 +255,7 @@ class Reader {
   }, 90);
 
   key(e) {
+    if (this.speed) { this.speed.key(e); return; }
     if (e.target.closest?.('input, textarea, [contenteditable]') && e.key !== 'Escape') return;
     if (document.querySelector('.sheet-wrap.open') && e.key !== 'Escape') return;
     const k = e.key;
@@ -255,8 +268,9 @@ class Reader {
       ' ': () => (e.shiftKey ? this.prev(true) : this.next(true)),
       ArrowDown: () => { if (this.engine?.layout !== 'scroll' && this.engine?.zoom <= 1.001) this.next(true); else return 'skip'; },
       ArrowUp: () => { if (this.engine?.layout !== 'scroll' && this.engine?.zoom <= 1.001) this.prev(true); else return 'skip'; },
-      Home: () => this.engine?.goTo(this.engine.locFromProgress(0)),
-      End: () => this.engine?.goTo(this.engine.locFromProgress(1)),
+      Home: () => { this.leave(); this.engine?.goTo(this.engine.locFromProgress(0)); },
+      End: () => { this.leave(); this.engine?.goTo(this.engine.locFromProgress(1)); },
+      d: () => (this.doc.kind === 'paged' ? this.setTool(this.tool === 'draw' ? null : 'draw') : 'skip'),
       b: () => this.toggleBookmark(), h: () => this.highlightSelection(), f: () => this.toggleFullscreen(),
       t: () => this.openPanel('contents'), '/': () => this.openPanel('search'),
       '+': () => this.engine?.setZoom?.(this.engine.zoom * 1.25), '=': () => this.engine?.setZoom?.(this.engine.zoom * 1.25), '-': () => this.engine?.setZoom?.(this.engine.zoom / 1.25),
@@ -285,7 +299,7 @@ class Reader {
         return;
       }
       // Swipes are for fingers and pens; a mouse drag selects text.
-      if (pointers.size === 1 && e.pointerType !== 'mouse') swipe = { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId };
+      if (pointers.size === 1 && e.pointerType !== 'mouse' && (this.tool !== 'draw' || (this.stylus && e.pointerType === 'touch'))) swipe = { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId };
     });
     st.addEventListener('pointermove', (e) => {
       if (!pointers.has(e.pointerId)) return;
@@ -304,10 +318,14 @@ class Reader {
       if (pinch && pointers.size < 2) {
         const z = clamp(pinch.z0 * (pinch.ratio || 1), 1, 5);
         const at = { x: pinch.cx, y: pinch.cy };
+        const still = pointers.values().next().value;
+        const slid = still && Math.abs((pinch.ratio || 1) - 1) < 0.16 ? (e.clientX + still.x) / 2 - pinch.cx : 0;
         pinch = null;
         swipe = null;
         this.suppressClick = performance.now();
         const t = st.firstElementChild; if (t) t.style.transform = '';
+        // Two fingers sliding together turn the page while one finger is busy drawing.
+        if (this.tool === 'draw' && this.engine.layout !== 'scroll' && z < 1.2 && Math.abs(slid) > 50) { if ((slid < 0) !== !!this.engine.rtl) this.next(); else this.prev(); return; }
         this.engine.setZoom(z, at);
         return;
       }
@@ -328,6 +346,7 @@ class Reader {
 
     st.addEventListener('click', (e) => {
       if (performance.now() - (this.suppressClick || 0) < 350) return;
+      if (this.tool === 'draw' && !e.target.closest('.pin')) return;
       const sel = getSelection();
       if (sel && !sel.isCollapsed) return;
       if (this.tool === 'meaning' && !e.target.closest('.pin, .pin-inline')) { this.lookupAt(e.clientX, e.clientY); return; }
@@ -416,7 +435,7 @@ class Reader {
     };
     this.caretAt = caretAt;
     st.addEventListener('mousedown', (e) => {
-      if (e.button !== 0 || this.doc.kind !== 'paged' || this.tool === 'pin' || this.tool === 'meaning' || this.engine?.zoom > 1.001 && e.altKey) return;
+      if (e.button !== 0 || this.doc.kind !== 'paged' || this.tool === 'pin' || this.tool === 'meaning' || this.tool === 'draw' || this.engine?.zoom > 1.001 && e.altKey) return;
       if (!e.target.closest?.('.textLayer')) return;
       const start = caretAt(e.clientX, e.clientY);
       if (!start) return;
@@ -470,6 +489,7 @@ class Reader {
     this.renderToolbar();
     this.toolToast?.();
     this.toolToast = null;
+    if (t === 'draw') { this.hidePop(); this.hideWordCard(); getSelection()?.removeAllRanges(); this.toolToast = startInk(this); }
     if (t === 'pin') this.toolToast = toast('Tap anywhere on the page to pin a note.', { duration: 6000 });
     if (t === 'meaning') this.toolToast = toast('Tap any word to see what it means.', { duration: 5000 });
     if (t === 'marker') this.toolToast = toast('Highlighter on: select text and it is marked straight away.');
@@ -593,7 +613,7 @@ class Reader {
     pop.innerHTML = `
       ${mode === 'note' ? '' : `<div class="pop-dots">${dots}</div>`}
       <div class="pop-acts">
-        ${mode === 'select' ? `<button data-pop="note">${icon('note')}<span>Note</span></button><button data-pop="copy">${icon('copy')}<span>Copy</span></button><button data-pop="share">${icon('share')}<span>Share</span></button><button data-pop="define">${icon('dict')}<span>Define</span></button><button data-pop="web">${icon('globe')}<span>Search</span></button>` : ''}
+        ${mode === 'select' ? `<button data-pop="note">${icon('note')}<span>Note</span></button><button data-pop="copy">${icon('copy')}<span>Copy</span></button><button data-pop="share">${icon('share')}<span>Share</span></button>${/\s/.test(this.selAnchor?.text || '') ? `<button data-pop="translate">${icon('translate')}<span>Translate</span></button>` : `<button data-pop="define">${icon('dict')}<span>Define</span></button>`}<button data-pop="web">${icon('globe')}<span>Search</span></button>` : ''}
         ${mode === 'ann' ? `<button data-pop="note">${icon('note')}<span>${ann.note ? 'Edit note' : 'Add note'}</span></button>${isPin ? '' : `<button data-pop="copy">${icon('copy')}<span>Copy</span></button><button data-pop="share">${icon('share')}<span>Share</span></button>`}<button data-pop="delete">${icon('trash')}<span>Remove</span></button>` : ''}
       </div>
       ${mode === 'ann' && ann.note ? `<p class="pop-note">${esc(ann.note)}</p>` : ''}
@@ -627,6 +647,7 @@ class Reader {
       if (act === 'copy') { await copyText(a.text); toast('Copied'); getSelection().removeAllRanges(); this.hidePop(); }
       if (act === 'note') { const h = await this.createHighlight(state.settings.highlightColor, { quiet: true }); if (h) this.editNote(h); }
       if (act === 'share') { this.hidePop(); getSelection().removeAllRanges(); quoteSheet({ text: a.text, color: state.settings.highlightColor, book: this.book }); }
+      if (act === 'translate') { this.hidePop(); getSelection().removeAllRanges(); translateSheet(a.text); }
       if (act === 'define') {
         const single = !/\s/.test(a.text.trim());
         const sel = getSelection();
@@ -895,7 +916,7 @@ class Reader {
     this.refreshPanel();
     this.updateBookmarkButton();
     if (!silent) {
-      const label = { highlight: 'Highlight removed', pin: 'Pin removed', bookmark: 'Bookmark removed' }[ann.type] || 'Removed';
+      const label = { highlight: 'Highlight removed', pin: 'Pin removed', bookmark: 'Bookmark removed', ink: 'Drawing removed' }[ann.type] || 'Removed';
       toast(label, { action: 'Undo', onAction: async () => { const back = await saveAnnotation(ann); this.anns.push(back); this.paintAnns(); this.refreshPanel(); this.updateBookmarkButton(); } });
     }
   }
@@ -1005,25 +1026,26 @@ class Reader {
   renderContents(body) {
     const toc = this.engine?.toc || [];
     const loc = this.engine?.location || {};
-    if (!toc.length) {
-      if (this.doc?.kind === 'paged') {
-        const n = this.engine.count;
-        const step = n > 60 ? 10 : n > 20 ? 5 : 1;
-        const items = [];
-        for (let i = 0; i < n; i += step) items.push(i);
-        body.innerHTML = `<p class="muted small">This book has no chapter list. Jump to a page:</p><div class="page-grid">${items.map((i) => `<button class="page-chip${loc.page >= i && loc.page < i + step ? ' on' : ''}" data-page="${i}">${i + 1}</button>`).join('')}</div>`;
-      } else body.innerHTML = '<p class="empty-line">This book has no chapter list.</p>';
+    const paged = this.doc?.kind === 'paged';
+    this.thumbIO?.disconnect();
+    if (paged && (!toc.length || this.showPages)) {
+      this.renderPages(body, toc.length > 0);
+    } else if (!toc.length) {
+      body.innerHTML = '<p class="empty-line">This book has no chapter list.</p>';
     } else {
       let currentIdx = -1;
       toc.forEach((t, i) => {
         if (this.doc.kind === 'paged' ? t.loc.page <= (loc.page ?? 0) : t.loc.chapter <= (loc.chapter ?? 0)) currentIdx = i;
       });
-      body.innerHTML = `<ol class="toc">${toc.map((t, i) => `<li><button class="toc-item d${Math.min(t.depth, 2)}${i === currentIdx ? ' on' : ''}" data-toc="${i}"><span>${esc(t.title)}</span>${t.page ? `<em>${t.page}</em>` : ''}</button></li>`).join('')}</ol>`;
+      body.innerHTML = `${paged ? pageChips(false) : ''}<ol class="toc">${toc.map((t, i) => `<li><button class="toc-item d${Math.min(t.depth, 2)}${i === currentIdx ? ' on' : ''}" data-toc="${i}"><span>${esc(t.title)}</span>${t.page ? `<em>${t.page}</em>` : ''}</button></li>`).join('')}</ol>`;
       requestAnimationFrame(() => body.querySelector('.toc-item.on')?.scrollIntoView({ block: 'center' }));
     }
     body.onclick = (e) => {
+      const view = e.target.closest('[data-cview]')?.dataset.cview;
+      if (view) { this.showPages = view === 'pages'; this.renderContents(body); return; }
       const i = e.target.closest('[data-toc]')?.dataset.toc;
       const pg = e.target.closest('[data-page]')?.dataset.page;
+      if (i != null || pg != null) this.leave();
       if (i != null) {
         const t = toc[+i];
         if (t.anchor && this.engine.jumpToAnchor) this.engine.jumpToAnchor(t.loc.chapter, t.anchor);
@@ -1031,6 +1053,53 @@ class Reader {
         this.panel?.close();
       } else if (pg != null) { this.engine.goTo({ page: +pg }); this.panel?.close(); }
     };
+  }
+
+  // Every page as a small picture, drawn as it scrolls into view.
+  renderPages(body, chapters) {
+    const n = this.engine.count, here = new Set(this.engine.visiblePages());
+    const marks = new Map();
+    for (const a of this.anns) {
+      const p = a.page ?? a.parts?.[0]?.page;
+      const k = { bookmark: 'bookmarkFill', ink: 'pen', highlight: 'marker', pin: 'pin' }[a.type];
+      if (p != null && k) marks.set(p, (marks.get(p) || new Set()).add(k));
+    }
+    const s = this.doc.sizes[0] || { w: 3, h: 4 };
+    const cells = Array.from({ length: n }, (_, i) => `<button class="pg${here.has(i) ? ' on' : ''}" data-page="${i}" aria-label="Page ${i + 1}"><span class="pg-pic"></span><em>${i + 1}${marks.has(i) ? [...marks.get(i)].map((k) => icon(k)).join('') : ''}</em></button>`).join('');
+    body.innerHTML = `${chapters ? pageChips(true) : ''}
+      <form class="pg-go"><label for="pg-n">Go to page</label><input id="pg-n" type="number" inputmode="numeric" min="1" max="${n}" placeholder="1 to ${n}"><button class="btn solid sm">Go</button></form>
+      <div class="pg-grid" style="--ratio:${s.w}/${s.h}">${cells}</div>`;
+    body.querySelector('form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const v = +e.target.elements[0].value;
+      if (!v) return;
+      this.leave();
+      this.engine.goTo({ page: clamp(v, 1, n) - 1 });
+      this.panel?.close();
+    });
+    this.pageThumbs ||= new Map();
+    const wanted = new Set();
+    let busy = 0;
+    const pump = async () => {
+      while (busy < 2 && wanted.size && !this.closed) {
+        const el = wanted.values().next().value;
+        wanted.delete(el);
+        busy++;
+        const i = +el.dataset.page;
+        try {
+          let t = this.pageThumbs.get(i);
+          if (!t) { t = await this.engine.thumb(i, 120); this.pageThumbs.set(i, t); if (this.pageThumbs.size > 240) this.pageThumbs.delete(this.pageThumbs.keys().next().value); }
+          el.firstElementChild.replaceChildren(t);
+        } catch {}
+        busy--;
+      }
+    };
+    this.thumbIO = new IntersectionObserver((list) => {
+      for (const x of list) { if (!x.isIntersecting) wanted.delete(x.target); else if (!x.target.firstElementChild.firstChild) wanted.add(x.target); }
+      pump(); pump();
+    }, { rootMargin: '200px' });
+    body.querySelectorAll('.pg').forEach((el) => this.thumbIO.observe(el));
+    requestAnimationFrame(() => body.querySelector('.pg.on')?.scrollIntoView({ block: 'center' }));
   }
 
   renderNotes(body) {
@@ -1047,13 +1116,13 @@ class Reader {
       ${list.length ? `<ul class="notes">${list.map((a) => `
         <li class="note-item" data-id="${a.id}">
           <button class="note-jump" data-jump="${a.id}">
-            <span class="note-loc">${a.type === 'bookmark' ? icon('bookmarkFill') : a.type === 'pin' ? icon('pin') : ''}${esc(label(a))}</span>
+            <span class="note-loc">${a.type === 'bookmark' ? icon('bookmarkFill') : a.type === 'pin' ? icon('pin') : a.type === 'ink' ? icon('pen') : ''}${esc(label(a))}${a.type === 'ink' ? ', drawing' : ''}</span>
             ${a.type === 'highlight' ? `<span class="note-text"><span class="hlq c-${a.color}">${esc((a.text || '').slice(0, 320))}</span></span>` : a.text && a.type === 'bookmark' ? `<span class="note-text muted">${esc(a.text)}…</span>` : ''}
             ${a.note ? `<span class="note-body">${esc(a.note)}</span>` : ''}
           </button>
           <span class="note-acts">
             ${a.type === 'highlight' ? `<button class="icon-btn sm" data-share="${a.id}" aria-label="Share as a picture">${icon('share')}</button>` : ''}
-            ${a.type !== 'bookmark' ? `<button class="icon-btn sm" data-edit="${a.id}" aria-label="Edit note">${icon('edit')}</button>` : ''}
+            ${a.type !== 'bookmark' && a.type !== 'ink' ? `<button class="icon-btn sm" data-edit="${a.id}" aria-label="Edit note">${icon('edit')}</button>` : ''}
             <button class="icon-btn sm" data-del="${a.id}" aria-label="Remove">${icon('trash')}</button>
           </span>
         </li>`).join('')}</ul>
@@ -1111,8 +1180,37 @@ class Reader {
     };
   }
 
+  // Remember this place before a jump, and offer the way back for a while.
+  leave() {
+    const btn = $('.r-back', this.el);
+    if (!btn || !this.engine) return;
+    clearTimeout(this.backT);
+    if (btn.hidden || !this.backLoc) {
+      const e = this.engine;
+      this.backLoc = { ...e.location };
+      btn.innerHTML = `${icon('undo')}<span>Back to ${this.doc.kind === 'paged' ? `page ${e.pageLabel.short}` : `${Math.round(e.progress * 100)}%`}</span>`;
+    }
+    btn.hidden = true;
+    setTimeout(() => {
+      const now = this.engine?.location, was = this.backLoc;
+      if (this.closed || !was) return;
+      const same = this.doc.kind === 'paged' ? now.page === was.page : now.chapter === was.chapter && Math.abs(now.frac - was.frac) < 0.002;
+      btn.hidden = same;
+      if (same) this.backLoc = null;
+    }, 500);
+    this.backT = setTimeout(() => { btn.hidden = true; this.backLoc = null; }, 25000);
+  }
+  goBack() {
+    const to = this.backLoc;
+    clearTimeout(this.backT);
+    $('.r-back', this.el).hidden = true;
+    this.backLoc = null;
+    if (to) this.engine.goTo(to);
+  }
+
   jumpTo(a) {
     if (!a) return;
+    this.leave();
     if (this.doc.kind === 'paged') this.engine.goTo({ page: a.page ?? a.parts?.[0]?.page ?? 0 });
     else if (a.start != null) this.engine.goTo({ chapter: a.chapter, offset: a.start });
     else this.engine.goTo({ chapter: a.chapter, frac: a.frac || 0 });
@@ -1149,6 +1247,7 @@ class Reader {
       ul.onclick = (e) => {
         const i = e.target.closest('[data-r]')?.dataset.r;
         if (i == null) return;
+        this.leave();
         this.engine.goTo(results[+i].loc);
         this.panel?.close();
       };
@@ -1191,6 +1290,7 @@ class Reader {
           <label class="lbl">Reading direction</label>
           ${seg('rtl', !!e?.rtl, [[false, 'Left to right'], [true, 'Right to left (manga)']])}
           ${this.doc.type === 'comic' ? `<label class="switch"><input type="checkbox" data-check="webtoon" ${v.webtoon ? 'checked' : ''}><span>Webtoon mode: one long strip with no gaps</span></label>` : ''}` : ''}
+        ${paged ? `<label class="switch"><input type="checkbox" data-check="trim" ${e?.trim ? 'checked' : ''}><span>Trim white margins, so the text is bigger</span></label>` : ''}
         <label class="lbl">Turn pages by themselves</label>
         ${seg('auto', this.autoSec || 0, [[0, 'Off'], [15, '15 s'], [30, '30 s'], [60, '1 min'], [120, '2 min']])}
         <label class="switch"><input type="checkbox" data-check="flip" ${s.flip ? 'checked' : ''}><span>Page-turn animation</span></label>
@@ -1209,11 +1309,17 @@ class Reader {
         <label class="lbl">Speed <output data-out="ttsRate">${(s.ttsRate || 1).toFixed(1)}×</output></label>
         <input type="range" min="0.6" max="2" step="0.1" value="${s.ttsRate || 1}" data-range="ttsRate" aria-label="Reading speed">
         <button class="btn ghost" data-voices>${icon('speak')}Choose a voice</button>
+      </div>
+      <div class="set-group">
+        <h3>Speed reading</h3>
+        <p class="muted small">Words appear one at a time in one spot, at the pace you choose.</p>
+        <button class="btn ghost" data-speed>${icon('bolt')}Start from this page</button>
       </div>` : ''}
-      <p class="muted small">Shortcuts: arrows or space to turn, B bookmark, H highlight, T contents, / search, F full screen.</p>`;
+      <p class="muted small">Shortcuts: arrows or space to turn, B bookmark, H highlight, D draw, T contents, / search, F full screen.</p>`;
     const sh = sheet({ title: 'Reading settings', body, className: 'side' });
     const saveView = (patch) => { this.book.view = { ...(this.book.view || {}), ...patch }; updateBook(this.id, { view: this.book.view }, { silent: true }); };
     sh.body.addEventListener('click', async (ev) => {
+      if (ev.target.closest('[data-speed]')) { sh.close(); this.stopSpeaking(); this.setTool(null); setTimeout(() => import('./speed.js').then((m) => { if (!this.closed) m.speedRead(this); }), 260); return; }
       if (ev.target.closest('[data-voices]')) { sh.close(); openVoices(this); return; }
       const btn = ev.target.closest('[data-v]');
       const step = ev.target.closest('[data-step]')?.dataset.step;
@@ -1257,6 +1363,14 @@ class Reader {
       if (sel) { await setSettings({ [sel.dataset.select]: sel.value }); return; }
       if (!c) return;
       const key = c.dataset.check;
+      if (key === 'trim') {
+        c.disabled = true;
+        const found = await this.engine.setTrim(c.checked);
+        c.disabled = false;
+        saveView({ trim: c.checked, crop: this.engine.crop });
+        if (!found) toast('This book has no white margins to trim.');
+        return;
+      }
       if (key === 'webtoon') {
         saveView({ webtoon: c.checked, layout: c.checked ? 'scroll' : (this.book.view?.layout === 'scroll' ? 'paged' : this.book.view?.layout || 'paged') });
         this.engine.setOptions({ webtoon: c.checked, layout: this.book.view.layout });
@@ -1301,7 +1415,7 @@ class Reader {
     this.autoLeft = sec;
     if (!sec) return;
     this.autoT = setInterval(() => {
-      const busy = document.visibilityState !== 'visible' || this.speaking || document.querySelector('.sheet-wrap') || !$('.r-pop', this.el).hidden || this.wordCardOpen() || this.scrubbing;
+      const busy = document.visibilityState !== 'visible' || this.speaking || this.speed || this.tool === 'draw' || document.querySelector('.sheet-wrap') || !$('.r-pop', this.el).hidden || this.wordCardOpen() || this.scrubbing;
       if (busy || --this.autoLeft > 0) return;
       this.autoLeft = sec;
       if (this.engine?.atEnd && this.engine.progress >= 0.985) { this.setAutoTurn(0); return; }
@@ -1349,6 +1463,9 @@ class Reader {
     if (this.closed) return;
     this.closed = true;
     this.stopSpeaking();
+    this.speed?.close();
+    this.thumbIO?.disconnect();
+    clearTimeout(this.backT);
     stopAmbient(1.2);
     clearInterval(this.clock);
     clearInterval(this.autoT);
@@ -1370,6 +1487,8 @@ class Reader {
   }
 }
 
+const pageChips = (pages) => `<div class="chips"><button class="chip${pages ? '' : ' on'}" data-cview="chapters">Chapters</button><button class="chip${pages ? ' on' : ''}" data-cview="pages">Pages</button></div>`;
+
 // A one-line meaning for lists: the translation, else the first definition.
 function gloss(entry) {
   if (!entry || entry.missing) return '';
@@ -1381,7 +1500,7 @@ function gloss(entry) {
 function exportMarkdown(book, anns, label) {
   const lines = [`# ${book.title}`, book.author ? `_${book.author}_` : '', '', `Notes from Margin · ${new Date().toLocaleDateString()}`, ''];
   const words = anns.filter((a) => a.type === 'word');
-  anns = anns.filter((a) => a.type !== 'word');
+  anns = anns.filter((a) => a.type !== 'word' && a.type !== 'ink');
   for (const a of anns) {
     if (a.type === 'highlight') lines.push(`> ${a.text}`, '', `— ${label(a)}${a.note ? `\n\n${a.note}` : ''}`, '');
     else if (a.type === 'pin') lines.push(`- Pin, ${label(a)}: ${a.note || '(no note)'}`, '');

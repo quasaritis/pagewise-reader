@@ -1,6 +1,7 @@
 // Reader engine for fixed pages: PDFs, comics, manga, image folders.
 // Two layouts: "paged" (one page or a two-page spread, with a real page-turn) and "scroll" (continuous, webtoon style).
 import { clamp, reducedMotion } from './util.js';
+import { paintInk } from './ink.js';
 
 const DPR = () => Math.min(window.devicePixelRatio || 1, 2);
 const MAX_PIXELS = 12e6;
@@ -19,6 +20,8 @@ export class PagedEngine {
     this.spreadSetting = book.view?.spread || settings.spread;
     this.flipOn = settings.flip;
     this.gapless = !!book.view?.webtoon;
+    this.trim = !!book.view?.trim;
+    this.crop = book.view?.crop || null; // the page's white edge as shares of its size: { t, r, b, l }
     this.annotations = [];
     this.renderTasks = new Map();
     this.textCache = new Map();
@@ -34,10 +37,15 @@ export class PagedEngine {
     this.ro.observe(stage);
     if (this.doc.type === 'comic') await this.doc.size(0).catch(() => {});
     else await this.doc.size(0);
+    if (this.trim && !this.crop) await this.measureCrop();
     this.build();
   }
 
   destroy() {
+    this.dead = true;
+    this.token++;
+    clearTimeout(this.cropT);
+    clearTimeout(this.resizeT);
     this.ro?.disconnect();
     this.io?.disconnect();
     for (const t of this.renderTasks.values()) try { t.cancel(); } catch {}
@@ -63,6 +71,32 @@ export class PagedEngine {
     this.build();
   }
 
+  /* ---------- trimming the white edge ---------- */
+  // Looks at pages from all over the book and keeps the widest print area, so no page loses text.
+  // A page found later with print outside it widens the area again (see renderPage).
+  async measureCrop() {
+    const n = Math.min(9, this.count);
+    let box = null;
+    for (let k = 0; k < n; k++) {
+      const i = Math.min(this.count - 1, Math.round(((k + 0.5) / n) * this.count - 0.5));
+      try {
+        const t = await this.thumb(i, 240);
+        if (t.tagName === 'IMG') await t.decode();
+        box = widen(box, inkBox(t));
+      } catch {}
+    }
+    this.crop = box || { t: 0, r: 0, b: 0, l: 0 };
+  }
+  async setTrim(on) {
+    if (on && !this.crop) await this.measureCrop();
+    this.trim = on;
+    this.zoom = 1;
+    this.build();
+    const { t, r, b, l } = this.crop || {};
+    return !on || t + b > 0.02 || l + r > 0.02;
+  }
+  get cut() { return (this.trim && this.crop) || { t: 0, r: 0, b: 0, l: 0 }; }
+
   get double() {
     if (this.layout !== 'paged' || this.count < 3) return false;
     if (this.spreadSetting === 'double') return true;
@@ -87,6 +121,10 @@ export class PagedEngine {
     this.renderTasks.clear();
     this.io?.disconnect();
     this.cache = new Map();
+    // Emptying the stage scrolls it; left listening, the old layout would read that as "last page" and finish the book.
+    this.stage.onscroll = null;
+    cancelAnimationFrame(this.scrollRaf);
+    this.scrollRaf = 0;
     this.stage.innerHTML = '';
     this.stage.classList.toggle('pv-scroll', this.layout === 'scroll');
     this.stage.classList.toggle('pv-gapless', this.layout === 'scroll' && this.gapless);
@@ -99,7 +137,8 @@ export class PagedEngine {
     const pad = this.layout === 'scroll' ? 0 : (window.innerWidth < 600 ? 6 : 28);
     const W = Math.max(100, this.stage.clientWidth - pad * 2);
     const H = Math.max(100, this.stage.clientHeight - pad * 2);
-    const sizes = pages.map((i) => this.doc.sizes[i] || this.doc.sizes[0] || { w: 600, h: 850 });
+    const c = this.cut;
+    const sizes = pages.map((i) => this.doc.sizes[i] || this.doc.sizes[0] || { w: 600, h: 850 }).map((s) => ({ w: s.w * (1 - c.l - c.r), h: s.h * (1 - c.t - c.b) }));
     const totalW = sizes.reduce((s, x) => s + x.w, 0);
     const maxH = Math.max(...sizes.map((x) => x.h));
     if (this.layout === 'scroll') return (Math.min(W, this.gapless ? 820 : 980) / sizes[0].w) * this.zoom;
@@ -112,14 +151,27 @@ export class PagedEngine {
     const el = document.createElement('div');
     el.className = 'pv-page';
     el.dataset.page = i;
-    el.style.width = `${Math.floor(s.w * scale)}px`;
-    el.style.height = `${Math.floor(s.h * scale)}px`;
+    this.sizePage(el, s, scale);
     el.innerHTML = '<div class="pv-ink"></div><div class="pv-hl"></div><div class="pv-pins"></div>';
     el._scale = scale;
     return el;
   }
 
+  // A trimmed page keeps its full size, so highlights, pins and drawings stay where they are; its edge is clipped and tucked away.
+  sizePage(el, s, scale) {
+    const w = Math.floor(s.w * scale), ht = Math.floor(s.h * scale);
+    el.style.width = `${w}px`;
+    el.style.height = `${ht}px`;
+    if (!this.trim) return;
+    const c = this.cut;
+    el.style.margin = `${-c.t * ht}px ${-c.r * w}px ${-c.b * ht}px ${-c.l * w}px`;
+    el.style.clipPath = `inset(${c.t * 100}% ${c.r * 100}% ${c.b * 100}% ${c.l * 100}%)`;
+    el.style.setProperty('--cut-t', `${c.t * 100}%`);
+    el.style.setProperty('--cut-r', `${c.r * 100}%`);
+  }
+
   async renderPage(el, i) {
+    if (this.dead) return; // the book was closed while its next pages were still being prepared
     const token = this.token;
     const scale = el._scale;
     const ink = el.querySelector('.pv-ink');
@@ -131,8 +183,7 @@ export class PagedEngine {
       const real = page.getViewport({ scale: 1 });
       if (!this.doc.sizes[i] || this.doc.sizes[i].w !== real.width || this.doc.sizes[i].h !== real.height) {
         this.doc.sizes[i] = { w: real.width, h: real.height };
-        el.style.width = `${Math.floor(real.width * scale)}px`;
-        el.style.height = `${Math.floor(real.height * scale)}px`;
+        this.sizePage(el, this.doc.sizes[i], scale);
       }
       const vp = page.getViewport({ scale });
       let ratio = DPR();
@@ -175,12 +226,21 @@ export class PagedEngine {
       const known = this.doc.sizes[i];
       this.doc.sizes[i] = s;
       if (!known || known.w !== s.w || known.h !== s.h) {
-        el.style.width = `${Math.floor(s.w * scale)}px`;
-        el.style.height = `${Math.floor(s.h * scale)}px`;
+        this.sizePage(el, s, scale);
       }
       ink.replaceChildren(img);
     }
     el.classList.add('ready');
+    if (this.trim) {
+      const c = this.crop, wide = widen(c, inkBox(ink.firstElementChild));
+      if (wide.t < c.t || wide.r < c.r || wide.b < c.b || wide.l < c.l) {
+        this.crop = wide;
+        this.host.onCrop?.(wide);
+        clearTimeout(this.cropT);
+        const frac = this.scrollFrac || 0;
+        this.cropT = setTimeout(() => { if (this.stage.isConnected) { this.pendingFrac = frac; this.build(); } }, 60);
+      }
+    }
     this.paintAnnotations(el);
     this.host.onRendered?.(el, i);
   }
@@ -214,7 +274,7 @@ export class PagedEngine {
     const next = this.spreadEl(pages);
     const prev = this.current;
     this.current = next;
-    const animate = !instant && dir !== 0 && prev && this.flipOn && !reducedMotion() && this.zoom <= 1.001;
+    const animate = !instant && dir !== 0 && prev && this.flipOn && !this.trim && !reducedMotion() && this.zoom <= 1.001;
     if (animate) {
       await Promise.race([next._ready, new Promise((r) => setTimeout(r, 700))]);
       if (this.current !== next) return;
@@ -367,7 +427,7 @@ export class PagedEngine {
   scrollToPage(i, frac = 0, smooth = false) {
     const el = this.pagesEls?.[i];
     if (!el) return;
-    this.stage.scrollTo({ top: el.offsetTop + el.offsetHeight * frac - (frac ? 0 : 0), behavior: smooth && !reducedMotion() ? 'smooth' : 'auto' });
+    this.stage.scrollTo({ top: el.offsetTop + el.offsetHeight * Math.max(frac, this.cut.t), behavior: smooth && !reducedMotion() ? 'smooth' : 'auto' });
   }
 
   /* ---------- navigation ---------- */
@@ -469,6 +529,7 @@ export class PagedEngine {
     }
     hl.innerHTML = html;
     pins.innerHTML = pinHtml;
+    paintInk(el, this.annotations);
     el.classList.toggle('marked', marked);
   }
 
@@ -586,6 +647,33 @@ export class PagedEngine {
   }
 }
 
+// The white edge around what is printed on a page picture, as shares of its size.
+function inkBox(src) {
+  const W = src.naturalWidth || src.width, H = src.naturalHeight || src.height;
+  if (!W || !H) return null;
+  const w = 300, h = Math.max(1, Math.round((300 * H) / W));
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.fillStyle = '#fff'; g.fillRect(0, 0, w, h);
+  g.drawImage(src, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data;
+  const bg = [d[0], d[1], d[2]];
+  let t = h, b = -1, l = w, r = -1;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const k = (y * w + x) * 4;
+    if (Math.abs(d[k] - bg[0]) + Math.abs(d[k + 1] - bg[1]) + Math.abs(d[k + 2] - bg[2]) < 60) continue;
+    if (y < t) t = y;
+    if (y > b) b = y;
+    if (x < l) l = x;
+    if (x > r) r = x;
+  }
+  if (b < 0) return null; // an empty page says nothing
+  const pad = 0.018, side = (v) => clamp(Math.floor((v - pad) * 1000) / 1000, 0, 0.35);
+  return { t: side(t / h), r: side(1 - (r + 1) / w), b: side(1 - (b + 1) / h), l: side(l / w) };
+}
+const widen = (a, b) => (!a || !b ? a || b : { t: Math.min(a.t, b.t), r: Math.min(a.r, b.r), b: Math.min(a.b, b.b), l: Math.min(a.l, b.l) });
+
 function snapshot(pageEl) {
   const out = document.createElement('div');
   out.className = 'pv-snap';
@@ -599,6 +687,8 @@ function snapshot(pageEl) {
   } else if (src) out.appendChild(src.cloneNode());
   const hl = pageEl.querySelector('.pv-hl');
   if (hl) out.appendChild(hl.cloneNode(true));
+  const draw = pageEl.querySelector('.pv-draw');
+  if (draw) out.appendChild(draw.cloneNode(true));
   return out;
 }
 

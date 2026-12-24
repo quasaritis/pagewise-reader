@@ -14,6 +14,10 @@ A free reader for phone and computer, installable as a PWA. It opens PDF, EPUB, 
 - Every highlight from every book on one searchable page
 - Word practice: the words you looked up come back at growing gaps
 - Finish-by dates that say how far to read today, a yearly book goal, and pages that turn by themselves
+- Draw on PDF, comic and picture pages with pens, a highlighter and an eraser; works with a stylus
+- Trim white page margins so PDF text is bigger, see every page as a small picture, go to a page number
+- Translate a selected passage; speed reading, one word at a time
+- Shelves of your own, pasted text as a book, and a way back after every jump
 - Reading goal, streaks and a 16-week activity map
 - Free books from Project Gutenberg, Open Library and the Internet Archive
 - Sign in with Google, email and password, or read as a guest; signed-in libraries sync through Supabase
