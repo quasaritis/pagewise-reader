@@ -1,12 +1,13 @@
 // Profiles: what someone has read, when, how they rated it and what they wrote. Public by default.
 import { esc } from './util.js';
 import { icon } from './icons.js';
-import { toast, sheet } from './ui.js';
+import { toast, sheet, confirmBox, dropOverlays } from './ui.js';
 import { state } from './store.js';
 import { avatar } from './account.js';
-import { stars, workCover } from './books.js';
+import { stars, workCover, listCards, personRow } from './books.js';
 import {
   myProfile, profileByUsername, userShelf, userCounts, updateProfile, getWorks, cachedWork, loadMyShelf, report,
+  socialCounts, myFollowing, follow, followList, blockUser, isBlockedByMe, userLists, saveList, unreadCount,
 } from './social.js';
 
 const TABS = [
@@ -14,6 +15,7 @@ const TABS = [
   ['reviews', 'Reviews'],
   ['reading', 'Reading'],
   ['want', 'Want to read'],
+  ['lists', 'Lists'],
 ];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
@@ -53,18 +55,32 @@ export async function renderProfile(root, nav, username, tab = 'diary') {
         <p class="small muted">${joined(p)}</p>
       </div>
       <div class="pf-acts">
-        ${mine ? `<button class="btn ghost sm" data-edit>${icon('edit')}Edit profile</button><a class="btn ghost sm" href="#settings">${icon('gear')}Settings</a>` : ''}
+        ${mine ? `<a class="btn solid sm" href="#inbox">${icon('review')}Messages<span class="badge" data-unread hidden></span></a><button class="btn ghost sm" data-edit>${icon('edit')}Edit profile</button><a class="btn ghost sm" href="#settings">${icon('gear')}Settings</a>` : ''}
+        ${!mine && state.user ? `<button class="btn solid sm" data-follow aria-pressed="false">Follow</button><a class="btn ghost sm" href="#chat/${esc(p.username)}">${icon('review')}Message</a>` : ''}
+        ${!mine && !state.user ? `<a class="btn solid sm" href="#welcome">Sign in to follow</a>` : ''}
         ${p.instagram ? `<a class="btn ghost sm" href="https://www.instagram.com/${encodeURIComponent(p.instagram)}/" target="_blank" rel="noopener noreferrer me">${icon('instagram')}@${esc(p.instagram)}</a>` : mine ? `<button class="btn ghost sm" data-edit data-focus="instagram">${icon('instagram')}Add Instagram</button>` : ''}
         <button class="btn ghost sm" data-share>${icon('share')}Share</button>
-        ${!mine && state.user ? `<button class="btn ghost sm" data-report aria-label="Report this profile">${icon('flag')}</button>` : ''}
+        ${!mine && state.user ? `<button class="btn ghost sm" data-more aria-label="More">${icon('more')}</button>` : ''}
       </div>
     </header>
+    <p class="pf-social" data-social><button class="link-btn" data-flist="followers"><b>–</b> followers</button><button class="link-btn" data-flist="following"><b>–</b> following</button></p>
     <div class="pf-stats" data-stats><div><strong>–</strong><span>Books read</span></div><div><strong>–</strong><span>This year</span></div><div><strong>–</strong><span>Reviews</span></div><div><strong>–</strong><span>Want to read</span></div></div>
     <section class="pf-favs" data-favs hidden><h2 class="sec-h">Favourite books</h2><div class="fav-row"></div></section>
     <div class="seg pf-tabs" role="tablist" aria-label="Shelves">${TABS.map(([k, l]) => `<button type="button" role="tab" data-tab-k="${k}" aria-selected="${k === tab}">${l}</button>`).join('')}</div>
     <section class="pf-body" data-body aria-live="polite"></section>
   </div>`;
   const s = root.firstElementChild;
+
+  socialCounts(p.id).then((c) => {
+    const box = s.querySelector('[data-social]');
+    if (!box) return;
+    box.querySelector('[data-flist=followers] b').textContent = c.followers;
+    box.querySelector('[data-flist=following] b').textContent = c.following;
+  }).catch(() => {});
+  if (mine) unreadCount().then((n) => { const b = s.querySelector('[data-unread]'); if (b && n) { b.textContent = n; b.hidden = false; } }).catch(() => {});
+  const fb = s.querySelector('[data-follow]');
+  const setFollow = (on) => { if (!fb) return; fb.setAttribute('aria-pressed', on); fb.textContent = on ? 'Following' : 'Follow'; fb.classList.toggle('solid', !on); fb.classList.toggle('ghost', on); };
+  if (fb) myFollowing().then((set) => setFollow(set.has(p.id))).catch(() => {});
 
   userCounts(p.id).then((c) => {
     const box = s.querySelector('[data-stats]');
@@ -95,6 +111,12 @@ export async function renderProfile(root, nav, username, tab = 'diary') {
     if (location.hash !== hash) history.replaceState(null, '', hash);
     body.innerHTML = '<p class="muted small">Loading…</p>';
     try {
+      if (k === 'lists') {
+        const ls = await userLists(p.id);
+        if (tab !== k || !body.isConnected) return;
+        body.innerHTML = `${mine ? `<div class="row-start"><button class="btn ghost sm" data-newlist>${icon('plus')}New list</button></div>` : ''}${ls.length ? await listCards(ls) : `<div class="empty-mini">${icon('list')}<p>${mine ? 'Make lists of books: favourites of the year, books for a trip, the best of a genre.' : 'No lists yet.'}</p></div>`}`;
+        return;
+      }
       const rows = await userShelf(p.id, k === 'diary' ? { status: 'read' } : k === 'reviews' ? { reviewed: true } : { status: k });
       if (tab !== k || !body.isConnected) return;
       body.innerHTML = rows.length ? (k === 'diary' ? diary(rows) : k === 'reviews' ? reviews(rows) : shelfRows(rows)) : emptyTab(k, mine);
@@ -108,6 +130,18 @@ export async function renderProfile(root, nav, username, tab = 'diary') {
     if (ed) { editProfile(p, () => renderProfile(root, nav, username, tab), ed.dataset.focus); return; }
     const rev = e.target.closest('[data-reveal]');
     if (rev) { rev.closest('[data-spoiler]').classList.add('shown'); rev.remove(); return; }
+    if (e.target.closest('[data-follow]')) {
+      const on = fb.getAttribute('aria-pressed') !== 'true';
+      setFollow(on);
+      const n = s.querySelector('[data-flist=followers] b');
+      n.textContent = Math.max(0, (parseInt(n.textContent, 10) || 0) + (on ? 1 : -1));
+      try { await follow(p.id, on); } catch (x) { setFollow(!on); toast(x.message, { tone: 'error' }); }
+      return;
+    }
+    const fl = e.target.closest('[data-flist]')?.dataset.flist;
+    if (fl) { peopleSheet(p, fl); return; }
+    if (e.target.closest('[data-newlist]')) { newListSheet(); return; }
+    if (e.target.closest('[data-more]')) { moreSheet(p); return; }
     if (e.target.closest('[data-share]')) {
       const url = `${location.origin}${location.pathname}#u/${encodeURIComponent(p.username)}`;
       try {
@@ -233,5 +267,49 @@ async function editProfile(p, done, focus) {
       s.close();
       done?.();
     } catch (x) { err.textContent = x.message; err.hidden = false; btn.disabled = false; }
+  });
+}
+
+async function peopleSheet(p, which) {
+  const s = sheet({ title: which === 'followers' ? `Following ${nameOf(p)}` : `${nameOf(p)} follows`, body: '<p class="muted">Loading…</p>' });
+  const list = await followList(p.id, which).catch(() => []);
+  s.body.innerHTML = list.length ? `<ul class="people">${list.map(personRow).join('')}</ul>` : `<p class="muted">${which === 'followers' ? 'No followers yet.' : 'Not following anyone yet.'}</p>`;
+  s.body.addEventListener('click', async (e) => { const a = e.target.closest('a[href^="#"]'); if (!a) return; e.preventDefault(); await dropOverlays(); location.hash = a.getAttribute('href'); });
+}
+
+export function newListSheet(existing, done) {
+  const l = existing || {};
+  const s = sheet({ title: existing ? 'Edit list' : 'New list', body: `<form class="list-form">
+    <label class="field"><span>Name</span><input name="title" maxlength="100" required value="${esc(l.title || '')}" placeholder="Books that made me cry on a train"></label>
+    <label class="field"><span>About this list</span><textarea name="description" rows="3" maxlength="1000">${esc(l.description || '')}</textarea></label>
+    <label class="switch"><input type="checkbox" name="ranked" ${l.ranked ? 'checked' : ''}><span>Ranked list (numbered)</span></label>
+    <label class="switch"><input type="checkbox" name="is_public" ${l.is_public === false ? '' : 'checked'}><span>Anyone can see this list</span></label>
+    <div class="row-end"><button class="btn solid" type="submit">${existing ? 'Save list' : 'Create list'}</button></div></form>` });
+  s.body.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const btn = f.querySelector('[type=submit]');
+    btn.disabled = true;
+    try {
+      const saved = await saveList({ title: f.title.value, description: f.description.value, ranked: f.ranked.checked, is_public: f.is_public.checked }, existing?.id);
+      if (done) { s.close(); done(saved); } else { await dropOverlays(); location.hash = `#list/${saved.id}`; }
+    } catch (x) { btn.disabled = false; toast(x.message, { tone: 'error' }); }
+  });
+}
+
+async function moreSheet(p) {
+  const blocked = await isBlockedByMe(p.id).catch(() => false);
+  const s = sheet({ title: nameOf(p), body: `<div class="act-list">
+    <button data-m="block" class="${blocked ? '' : 'danger'}">${icon('close')}${blocked ? 'Unblock' : 'Block'} @${esc(p.username)}</button>
+    <button data-m="report">${icon('flag')}Report this profile</button></div>` });
+  s.body.addEventListener('click', async (e) => {
+    const m = e.target.closest('[data-m]')?.dataset.m;
+    if (!m) return;
+    await dropOverlays();
+    if (m === 'report') { try { await report('profile', p.id); toast('Thanks. The profile has been reported.'); } catch (x) { toast(x.message, { tone: 'error' }); } }
+    if (m === 'block') {
+      if (!blocked && !(await confirmBox({ title: `Block @${p.username}?`, text: 'They cannot follow you, message you or invite you to read together, and you stop following each other.', confirm: 'Block', danger: true }))) return;
+      try { await blockUser(p.id, !blocked); toast(blocked ? 'Unblocked' : 'Blocked'); } catch { toast('Could not do that. Try again.', { tone: 'error' }); }
+    }
   });
 }

@@ -2,7 +2,7 @@
 import { $, debounce, fmtDuration, dayKey } from './util.js';
 import { icon } from './icons.js';
 import { toast, closeTopSheet, dropOverlays, forgetOverlays } from './ui.js';
-import { state, loadState, on, setGuest } from './store.js';
+import { state, loadState, on, emit, setGuest } from './store.js';
 import { db } from './db.js';
 import { initAuth } from './cloud.js';
 import { renderLibrary, enableDrop, consumeLaunchFiles, consumeSharedFiles, pickFiles } from './library.js';
@@ -12,7 +12,10 @@ import { renderWelcome, renderSettings, wordmark, avatar } from './account.js';
 import { openReader, closeReader, readerOpen } from './reader.js';
 import { renderBooksHome, renderBook } from './books.js';
 import { renderProfile } from './profile.js';
-import { forgetSocial } from './social.js';
+import { forgetSocial, listenInbox, stopInbox, unreadCount, profileById } from './social.js';
+import { renderList } from './lists.js';
+import { renderInbox, renderChat } from './messages.js';
+import { renderTogether } from './together.js';
 
 const appEl = $('#app');
 const readerRoot = $('#reader');
@@ -24,7 +27,7 @@ const TABS = [
   ['me', 'Profile', 'user'],
 ];
 // Screens that are not tabs, and the tab that stays lit while they are open.
-const PAGES = { book: 'books', u: 'me', settings: 'me' };
+const PAGES = { book: 'books', u: 'me', settings: 'me', list: 'books', inbox: 'me', chat: 'me', together: 'me' };
 
 /* ---------- theme ---------- */
 const dark = matchMedia('(prefers-color-scheme: dark)');
@@ -56,6 +59,7 @@ function buildShell() {
     <nav class="nav" aria-label="Main">
       <a class="wordmark" href="#library">${wordmark()}</a>
       ${TABS.map(([k, l, ic]) => `<a class="nav-link" href="#${k}" data-tab="${k}">${icon(ic)}<span>${l}</span></a>`).join('')}
+      <a class="nav-link" href="#inbox" data-tab="inbox">${icon('review')}<span>Messages</span><b class="badge" data-unread hidden></b></a>
       <div class="nav-spacer"></div>
       <a class="nav-goal" href="#stats" style="text-decoration:none"><span class="small muted">Today</span><strong data-today>0 min</strong><div class="bar"><i data-today-bar style="transform:scaleX(0)"></i></div></a>
       <a class="nav-user" href="#me" data-user></a>
@@ -89,7 +93,7 @@ async function render() {
   if (r.name !== 'read' && readerOpen()) await closeReader();
 
   // Shared links to a book or a profile open for anyone; everything else asks first-time visitors to choose.
-  const open = ['book', 'u', 'books'].includes(r.name);
+  const open = ['book', 'u', 'books', 'list'].includes(r.name);
   if (r.name === 'welcome' || (needsWelcome() && !open)) {
     if (r.name !== 'welcome' && needsWelcome()) { history.replaceState(null, '', '#welcome'); }
     shellBuilt = false;
@@ -118,10 +122,14 @@ async function render() {
   }
   document.body.classList.remove('reading');
 
-  const main = $('#main', appEl);
+  // Every render gets its own element: listeners from the last page go with it, and a slow
+  // page that finishes loading after you left sees it is disconnected and stops.
+  const old = $('#main', appEl);
+  const main = old.cloneNode(false);
+  old.replaceWith(main);
   const name = TABS.some(([k]) => k === r.name) || PAGES[r.name] ? r.name : 'library';
   // A profile that is your own lights the Profile tab; someone else's lights nothing.
-  $$tabs(name === 'u' && !(state.user && r.id === ownUsername) ? '' : PAGES[name] || name);
+  $$tabs(name === 'u' && !(state.user && r.id === ownUsername) ? '' : ['inbox', 'chat'].includes(name) && innerWidth > 860 ? 'inbox' : PAGES[name] || name);
   const key = `${name}/${r.id}`;
   const changed = current !== key;
   current = key;
@@ -135,6 +143,10 @@ async function render() {
   if (name === 'me') await renderProfile(main, nav, '', r.id);
   if (name === 'u') await renderProfile(main, nav, r.id, r.extra);
   if (name === 'settings') await renderSettings(main, nav);
+  if (name === 'list') await renderList(main, nav, r.id);
+  if (name === 'inbox') await renderInbox(main, nav);
+  if (name === 'chat') await renderChat(main, nav, r.id);
+  if (name === 'together') await renderTogether(main, nav, r.id);
   if (changed) { scrollTo(0, 0); main.focus({ preventScroll: true }); }
 }
 
@@ -154,6 +166,29 @@ const refresh = debounce(() => {
   if (['library', 'stats'].includes(screen)) render();
 }, 150);
 
+/* ---------- messages: live notices and the unread count ---------- */
+async function updateUnread() {
+  const n = state.user ? await unreadCount().catch(() => 0) : 0;
+  appEl.querySelectorAll('[data-unread]').forEach((b) => { b.hidden = !n; b.textContent = n > 99 ? '99+' : n; });
+  appEl.querySelector('.tabbar [data-tab=me]')?.classList.toggle('has-unread', !!n);
+}
+function startInbox() {
+  listenInbox(async (m) => {
+    emit('dm', m);
+    const r = route();
+    const from = await profileById(m.sender).catch(() => null);
+    const inThatChat = r.name === 'chat' && from && r.id === from.username;
+    if (!inThatChat) {
+      const name = from?.display_name || from?.username || 'Someone';
+      toast(m.room_id ? `${name} invited you to read together` : `${name}: ${m.body.slice(0, 70)}`, {
+        action: m.room_id ? 'Join' : 'Open', duration: 8000,
+        onAction: () => { location.hash = m.room_id ? `#together/${m.room_id}` : `#chat/${from?.username || ''}`; },
+      });
+    }
+    updateUnread();
+  }).catch(() => {});
+}
+
 /* ---------- boot ---------- */
 async function boot() {
   await loadState();
@@ -164,9 +199,13 @@ async function boot() {
   on('annotations', refresh);
   on('owner-switch', () => toast('Signed in to a different account. This device now shows that account’s library.'));
   on('profile', (e) => { ownUsername = e.detail?.username || ''; });
+  on('unread', () => updateUnread());
   on('auth', async (e) => {
     forgetSocial();
+    stopInbox();
     ownUsername = '';
+    if (e.detail) startInbox();
+    updateUnread();
     if (e.detail) import('./social.js').then((m) => m.myProfile()).then((p) => { ownUsername = p?.username || ''; }).catch(() => {});
     updateChrome();
     if (e.detail) {
@@ -182,6 +221,7 @@ async function boot() {
   if (state.user && route().name === 'welcome') history.replaceState(null, '', '#library');
   await render();
   document.documentElement.classList.add('ready');
+  if (state.user) { startInbox(); updateUnread(); }
 
   enableDrop();
   consumeLaunchFiles();

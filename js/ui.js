@@ -30,16 +30,23 @@ const overlays = [];
 let backPending = null;
 const popOnce = () => new Promise((resolve) => addEventListener('popstate', () => resolve(), { once: true }));
 export function trackOverlay(close) {
-  const depth = (history.state?.ovDepth || 0) + 1;
-  history.pushState({ ...(history.state || {}), ovDepth: depth }, '');
-  const o = { close, depth };
+  const o = { close, depth: null, closed: false };
   overlays.push(o);
+  // If an earlier overlay is still taking its entry off history, wait for that first:
+  // otherwise its Back would land on this new overlay and close it.
+  const push = () => {
+    if (o.closed) return;
+    o.depth = (history.state?.ovDepth || 0) + 1;
+    history.pushState({ ...(history.state || {}), ovDepth: o.depth }, '');
+  };
+  if (backPending) backPending.then(push); else push();
   // Call when the overlay closes by itself: drops its history entry.
   return () => {
+    o.closed = true;
     const i = overlays.indexOf(o);
     if (i < 0) return;
     overlays.splice(i, 1);
-    if (history.state?.ovDepth === depth) {
+    if (o.depth != null && history.state?.ovDepth === o.depth) {
       backPending = popOnce().finally(() => { backPending = null; });
       history.back();
     }
@@ -48,7 +55,7 @@ export function trackOverlay(close) {
 addEventListener('popstate', () => {
   const d = history.state?.ovDepth || 0;
   for (const o of [...overlays].reverse()) {
-    if (o.depth > d) { overlays.splice(overlays.indexOf(o), 1); o.close(); }
+    if (o.depth != null && o.depth > d) { overlays.splice(overlays.indexOf(o), 1); o.closed = true; o.close(); }
   }
 });
 // The page changed under the overlays (Back past them, or a link): close them, leave history alone.

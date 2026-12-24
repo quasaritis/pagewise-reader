@@ -301,3 +301,17 @@ async function addFromCatalogue(item, btn, nav) {
     toast(e.message || 'Could not download that book.', { tone: 'error', duration: 6000 });
   }
 }
+
+// The same free copy someone else has, from its catalogue page (used by Read together).
+export async function addFreeCopy(sourceUrl, title, author, onStatus) {
+  let m;
+  let get;
+  if ((m = sourceUrl.match(/gutenberg\.org\/ebooks\/(\d+)/))) get = { url: `https://www.gutenberg.org/ebooks/${m[1]}.epub3.images`, name: `${m[1]}.epub`, source: 'gutenberg' };
+  else if ((m = sourceUrl.match(/archive\.org\/details\/([A-Za-z0-9._-]+)/))) get = { ...(await iaFile(m[1])), source: 'archive' };
+  else throw new Error('This book has no free copy to download.');
+  const blob = await fetchBook(get.url, onStatus);
+  if (blob.size < 1024) throw new Error('The download was empty.');
+  const [book] = await importFiles([new File([blob], get.name, { type: blob.type })], { source: get.source, sourceUrl, title, author, quiet: true });
+  if (!book) throw new Error('That file could not be opened.');
+  return book;
+}

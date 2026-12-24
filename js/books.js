@@ -9,6 +9,8 @@ import { avatar } from './account.js';
 import {
   STATUS, isWorkId, getWork, getWorks, cachedWork, resolveWork, sourceWorkId, searchBooks, workStats,
   loadMyShelf, myEntry, saveEntry, removeEntry, workReviews, recentReviews, popularNow, report,
+  reviewStats, likeReview, reviewComments, addComment, deleteComment, oneReview, searchPeople, followingFeed,
+  recentLists, userLists, addToList, saveList, catalogueShelf, SHELF_NAMES, GENRES, suggestions,
 } from './social.js';
 
 /* ---------------- small pieces ---------------- */
@@ -43,21 +45,57 @@ function reviewText(r) {
 function reviewCard(r, { showBook = false } = {}) {
   const w = r.work || cachedWork(r.work_id);
   const mine = state.user && r.user_id === state.user.id;
-  return `<article class="rv${showBook ? ' with-book' : ''}">
+  const key = `${r.user_id}|${r.work_id}`;
+  return `<article class="rv${showBook ? ' with-book' : ''}" data-rv="${esc(key)}">
     ${showBook && w ? `<a class="rv-book" href="#book/${esc(w.id)}" aria-label="${esc(w.title)}">${workCover(w)}</a>` : ''}
     <div class="rv-main">
       ${showBook && w ? `<a class="rv-title" href="#book/${esc(w.id)}">${esc(w.title)}${yearOf(w) ? ` <span>${yearOf(w)}</span>` : ''}</a>` : ''}
-      <div class="rv-head">${personLink(r.profile)}${r.rating ? stars(r.rating, { size: 14 }) : ''}${r.liked ? `<span class="liked" title="Liked">${icon('heartFill')}</span>` : ''}<time class="small muted">${esc(fmtAgo(new Date(r.reviewed_at).getTime()))}</time></div>
+      <div class="rv-head">${personLink(r.profile)}${r.rating ? stars(r.rating, { size: 14 }) : ''}${r.liked ? `<span class="liked" title="Liked the book">${icon('heartFill')}</span>` : ''}<time class="small muted">${esc(fmtAgo(new Date(r.reviewed_at).getTime()))}</time></div>
       ${reviewText(r)}
-      ${!mine && state.user ? `<div class="rv-acts"><button type="button" class="link-btn" data-report="${esc(r.user_id)}:${esc(r.work_id)}">${icon('flag')}Report</button></div>` : ''}
+      <div class="rv-acts">
+        <button type="button" class="rv-btn" data-rlike="${esc(key)}" aria-pressed="false" ${mine ? 'disabled' : ''}>${icon('heart')}<span data-n>Like</span></button>
+        <button type="button" class="rv-btn" data-rcomments="${esc(key)}">${icon('review')}<span data-c>Comment</span></button>
+        ${!mine && state.user ? `<button type="button" class="rv-btn quiet" data-report="${esc(r.user_id)}:${esc(r.work_id)}" aria-label="Report this review">${icon('flag')}</button>` : ''}
+      </div>
     </div>
   </article>`;
 }
 
-function bindReviewActions(root) {
+// Fill in like and comment counts for the reviews on screen.
+export async function fillReviewStats(root, rows) {
+  const st = await reviewStats(rows).catch(() => new Map());
+  root.querySelectorAll('[data-rv]').forEach((el) => {
+    const s = st.get(el.dataset.rv);
+    if (!s) return;
+    const like = el.querySelector('[data-rlike]');
+    like.setAttribute('aria-pressed', s.liked);
+    like.classList.toggle('on', s.liked);
+    like.querySelector('.ic').outerHTML = icon(s.liked ? 'heartFill' : 'heart');
+    like.querySelector('[data-n]').textContent = s.likes ? `${s.likes} like${s.likes === 1 ? '' : 's'}` : 'Like';
+    el.querySelector('[data-c]').textContent = s.comments ? `${s.comments} comment${s.comments === 1 ? '' : 's'}` : 'Comment';
+  });
+}
+
+export function bindReviewActions(root) {
   root.addEventListener('click', async (e) => {
     const rev = e.target.closest('[data-reveal]');
     if (rev) { rev.closest('[data-spoiler]').classList.add('shown'); rev.remove(); return; }
+    const lk = e.target.closest('[data-rlike]');
+    if (lk) {
+      if (!state.user) { toast('Sign in to like reviews.', { action: 'Sign in', onAction: () => { location.hash = '#welcome'; } }); return; }
+      const [u, w] = lk.dataset.rlike.split('|');
+      const on = lk.getAttribute('aria-pressed') !== 'true';
+      const n = lk.querySelector('[data-n]');
+      const cur = parseInt(n.textContent, 10) || 0;
+      const next = Math.max(0, cur + (on ? 1 : -1));
+      lk.setAttribute('aria-pressed', on); lk.classList.toggle('on', on);
+      lk.querySelector('.ic').outerHTML = icon(on ? 'heartFill' : 'heart');
+      n.textContent = next ? `${next} like${next === 1 ? '' : 's'}` : 'Like';
+      try { await likeReview(u, w, on); } catch (x) { toast(x.message, { tone: 'error' }); }
+      return;
+    }
+    const cm = e.target.closest('[data-rcomments]');
+    if (cm) { const [u, w] = cm.dataset.rcomments.split('|'); openReviewSheet(u, w, (count) => { const c = cm.querySelector('[data-c]'); if (c) c.textContent = count ? `${count} comment${count === 1 ? '' : 's'}` : 'Comment'; }); return; }
     const rep = e.target.closest('[data-report]');
     if (rep) {
       const ok = await confirmBox({ title: 'Report this review?', text: 'Report reviews that are abusive, hateful, spam, or that give away a plot without a spoiler warning. It is hidden for everyone if it breaks the rules.', confirm: 'Report review' });
@@ -67,29 +105,103 @@ function bindReviewActions(root) {
   });
 }
 
+// One review with its conversation.
+export async function openReviewSheet(userId, workId, onCount) {
+  const s = sheet({ title: 'Review', wide: true, body: '<p class="muted">Loading…</p>' });
+  let r, comments;
+  try { [r, comments] = await Promise.all([oneReview(userId, workId), reviewComments(userId, workId)]); } catch { r = null; }
+  if (!r) { s.body.innerHTML = '<p class="muted">This review could not load.</p>'; return; }
+  const w = r.work || cachedWork(workId);
+  const draw = () => {
+    s.body.innerHTML = `${w ? `<a class="log-book" href="#book/${esc(w.id)}">${workCover(w)}<div><h3>${esc(w.title)}</h3><p class="muted small">${esc(authorLine(w))}</p></div></a>` : ''}
+      <div class="rv-head">${personLink(r.profile)}${r.rating ? stars(r.rating, { size: 14 }) : ''}<time class="small muted">${esc(fmtAgo(new Date(r.reviewed_at).getTime()))}</time></div>
+      ${reviewText(r)}
+      <h3 class="sec-h cm-h">${comments.length ? `${comments.length} comment${comments.length === 1 ? '' : 's'}` : 'No comments yet'}</h3>
+      <ol class="cm-list">${comments.map((c) => `<li class="cm">${personLink(c.profile)}<p>${esc(c.body).replace(/\n/g, '<br>')}</p><span class="small muted">${esc(fmtAgo(new Date(c.created_at).getTime()))}${state.user && (c.user_id === state.user.id || userId === state.user.id) ? ` · <button class="link-btn" data-del="${c.id}">Delete</button>` : ''}${state.user && c.user_id !== state.user.id ? ` · <button class="link-btn" data-rep="${c.id}">Report</button>` : ''}</span></li>`).join('')}</ol>
+      ${state.user ? `<form class="cm-form"><label class="field"><span>Add a comment</span><textarea name="body" rows="3" maxlength="2000" required placeholder="Be kind. Say what you think."></textarea></label><div class="row-end"><button class="btn solid" type="submit">Post comment</button></div></form>` : signedOutNote('join the conversation')}`;
+  };
+  draw();
+  s.body.addEventListener('click', async (e) => {
+    const rev = e.target.closest('[data-reveal]');
+    if (rev) { rev.closest('[data-spoiler]').classList.add('shown'); rev.remove(); return; }
+    const del = e.target.closest('[data-del]');
+    if (del) { try { await deleteComment(del.dataset.del); comments = comments.filter((c) => String(c.id) !== del.dataset.del); draw(); onCount?.(comments.length); } catch (x) { toast(x.message, { tone: 'error' }); } return; }
+    const rp = e.target.closest('[data-rep]');
+    if (rp) { try { await report('comment', rp.dataset.rep); toast('Thanks. The comment has been reported.'); rp.remove(); } catch (x) { toast(x.message, { tone: 'error' }); } }
+  });
+  s.body.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const body = f.body.value.trim();
+    if (!body) return;
+    const btn = f.querySelector('[type=submit]');
+    btn.disabled = true;
+    try { comments.push(await addComment(userId, workId, body)); draw(); onCount?.(comments.length); } catch (x) { btn.disabled = false; toast(x.message, { tone: 'error' }); }
+  });
+}
+
 function shelfGrid(list, statsMap) {
   return `<div class="shelf-grid">${list.map((w) => {
     const st = statsMap?.get(w.id);
     return `<a class="sb" href="#book/${esc(w.id)}">${workCover(w)}<span class="sb-title">${esc(w.title)}</span>${st?.ratings ? `<span class="sb-meta">${stars(st.average * 2, { size: 12 })}<span>${avgText(st.average)}</span></span>` : w.authors?.length ? `<span class="sb-meta">${esc(w.authors[0])}</span>` : ''}</a>`;
   }).join('')}</div>`;
 }
+// One scrolling row of covers, for the home page.
+function shelfRow(list) {
+  return `<div class="shelf-row">${list.map((w) => `<a class="sb" href="#book/${esc(w.id)}">${workCover(w)}<span class="sb-title">${esc(w.title)}</span>${w.authors?.length ? `<span class="sb-meta">${esc(w.authors[0])}</span>` : ''}</a>`).join('')}</div>`;
+}
 
 const signedOutNote = (what) => `<div class="signin-note">${icon('user')}<p>Sign in to ${what}. Reading stays free without an account.</p><a class="btn solid sm" href="#welcome">Sign in</a></div>`;
 
+const ACT = { read: 'read', reading: 'is reading', want: 'wants to read' };
+function feedItem(r) {
+  const w = r.work || cachedWork(r.work_id);
+  if (!w) return '';
+  const name = r.profile?.display_name || r.profile?.username || 'Someone';
+  const verb = r.review ? 'reviewed' : r.rating ? 'rated' : ACT[r.status] || 'logged';
+  return `<li class="fd"><a href="#book/${esc(w.id)}">${workCover(w)}</a><div>
+    <p><a class="fd-who" href="#u/${esc(r.profile?.username || '')}">${esc(name)}</a> ${verb} <a class="fd-book" href="#book/${esc(w.id)}">${esc(w.title)}</a></p>
+    <p class="fd-meta">${r.rating ? stars(r.rating, { size: 13 }) : ''}${r.liked ? `<span class="liked">${icon('heartFill')}</span>` : ''}<span class="small muted">${esc(fmtAgo(new Date(r.updated_at).getTime()))}</span></p>
+    ${r.review && !r.spoiler ? `<p class="fd-quote">${esc(r.review.length > 180 ? r.review.slice(0, 178) + '…' : r.review)}</p>` : ''}
+  </div></li>`;
+}
+
+function listCard(l) {
+  const covers = (l.items || []).sort((a, b) => a.position - b.position).slice(0, 4).map((i) => cachedWork(i.work_id)).filter(Boolean);
+  const n = l.items?.length || 0;
+  return `<a class="lc" href="#list/${esc(l.id)}">
+    <div class="lc-stack">${covers.map((w) => workCover(w)).join('') || workCover({ title: l.title })}</div>
+    <strong>${esc(l.title)}</strong>
+    <span class="small muted">${l.profile ? `${esc(l.profile.display_name || l.profile.username)} · ` : ''}${n} book${n === 1 ? '' : 's'}${l.is_public ? '' : ' · Private'}</span>
+  </a>`;
+}
+export async function listCards(lists) {
+  await getWorks(lists.flatMap((l) => (l.items || []).sort((a, b) => a.position - b.position).slice(0, 4).map((i) => i.work_id))).catch(() => {});
+  return `<div class="lc-grid">${lists.map(listCard).join('')}</div>`;
+}
+
 /* ---------------- the Books home ---------------- */
-const home = { q: '', results: null };
+const home = { q: '', mode: 'books', shelf: 'today' };
 
 export async function renderBooksHome(root, nav) {
   root.innerHTML = `<div class="screen books-home">
     <div class="screen-head"><div><h1>What are you <span class="stroke">reading</span>?</h1><p>Rate the books you have read, review them, and see what everyone else thinks.</p></div></div>
     <form class="disc-top" role="search">
-      <label class="disc-search">${icon('search')}<input type="search" name="q" placeholder="Any book, any author" aria-label="Search all books" autocomplete="off" enterkeyhint="search"></label>
+      <label class="disc-search">${icon('search')}<input type="search" name="q" placeholder="${home.mode === 'people' ? 'A name or @username' : 'Any book, any author'}" aria-label="Search" autocomplete="off" enterkeyhint="search"></label>
       <button class="btn solid" type="submit">Search</button>
     </form>
+    <div class="seg bh-mode" role="group" aria-label="Search for"><button type="button" data-mode="books" aria-pressed="${home.mode === 'books'}">Books</button><button type="button" data-mode="people" aria-pressed="${home.mode === 'people'}">Readers</button></div>
     <section class="bh-results" hidden><h2 class="sec-h"></h2><div class="bh-res-list"></div></section>
+    <section class="bh-foryou" hidden><h2 class="sec-h">For you</h2><p class="sec-sub"></p><div class="bh-fy"></div></section>
+    <section class="bh-feed" hidden><h2 class="sec-h">From people you follow</h2><ol class="feed"></ol></section>
+    <section class="bh-cat"><h2 class="sec-h">Find your next book</h2>
+      <div class="seg bh-shelves" role="tablist" aria-label="Catalogue">${SHELF_NAMES.map(([k, l]) => `<button type="button" role="tab" data-shelf="${k}" aria-selected="${home.shelf === k}">${l}</button>`).join('')}</div>
+      <div class="chips bh-genres">${GENRES.map((g) => `<button type="button" class="chip${home.shelf === 'g:' + g ? ' on' : ''}" data-genre="${esc(g)}">${esc(g)}</button>`).join('')}</div>
+      <div class="bh-shelf"></div>
+    </section>
     <section class="bh-popular"><h2 class="sec-h">Popular on Margin this month</h2><div class="bh-pop"></div></section>
     <section class="bh-reviews"><h2 class="sec-h">Latest reviews</h2><div class="rv-list"></div></section>
-    <section class="bh-trending"><h2 class="sec-h">Trending today</h2><p class="sec-sub">What readers are opening on Open Library right now.</p><div class="bh-trend"></div></section>
+    <section class="bh-lists" hidden><h2 class="sec-h">New lists</h2><div class="bh-ls"></div></section>
   </div>`;
   const s = root.firstElementChild;
   const input = s.querySelector('input');
@@ -103,17 +215,26 @@ export async function renderBooksHome(root, nav) {
     ctrl?.abort();
     if (!home.q) { box.hidden = true; return; }
     ctrl = new AbortController();
+    const my = ctrl;
     box.hidden = false;
+    if (home.mode === 'people') {
+      box.querySelector('.sec-h').textContent = `Readers matching “${home.q}”`;
+      list.innerHTML = '<p class="muted small">Searching…</p>';
+      const ppl = await searchPeople(home.q).catch(() => []);
+      if (my.signal.aborted) return;
+      list.innerHTML = ppl.length ? `<ul class="people">${ppl.map(personRow).join('')}</ul>` : `<div class="empty-mini">${icon('people')}<p>No readers found with that name.</p></div>`;
+      return;
+    }
     box.querySelector('.sec-h').textContent = `Books matching “${home.q}”`;
     list.innerHTML = '<div class="shelf-grid">' + Array.from({ length: 6 }, () => '<div class="sb skeleton"><div class="cover"></div><span class="sb-title">Loading</span></div>').join('') + '</div>';
     try {
-      const res = await searchBooks(home.q, ctrl.signal);
+      const res = await searchBooks(home.q, my.signal);
       if (!res.length) { list.innerHTML = `<div class="empty-mini">${icon('search')}<p>No books found. Check the spelling, or try the author’s name.</p></div>`; return; }
       list.innerHTML = shelfGrid(res);
       const st = await workStats(res.map((r) => r.id)).catch(() => new Map());
-      if (st.size && !ctrl.signal.aborted) list.innerHTML = shelfGrid(res, st);
+      if (st.size && !my.signal.aborted) list.innerHTML = shelfGrid(res, st);
     } catch (e) {
-      if (ctrl.signal.aborted) return;
+      if (my.signal.aborted) return;
       list.innerHTML = `<div class="empty-mini">${icon('wifiOff')}<p>${navigator.onLine ? 'The book search did not answer. Try again in a moment.' : 'You are offline. Search needs a connection.'}</p></div>`;
     }
   };
@@ -121,11 +242,58 @@ export async function renderBooksHome(root, nav) {
   s.querySelector('form').addEventListener('submit', (e) => { e.preventDefault(); home.q = input.value.trim(); input.blur(); runSearch(); });
   input.addEventListener('input', debounce(() => {
     const v = input.value.trim();
-    if (v !== home.q && (v.length > 2 || !v)) { home.q = v; runSearch(); }
-  }, 600));
+    if (v !== home.q && (v.length > 1 || !v)) { home.q = v; runSearch(); }
+  }, 550));
   if (home.q) runSearch();
 
-  // Popular on Margin and the latest reviews, from everyone.
+  const drawShelf = async () => {
+    const box = s.querySelector('.bh-shelf');
+    s.querySelectorAll('[data-shelf]').forEach((b) => b.setAttribute('aria-selected', b.dataset.shelf === home.shelf));
+    s.querySelectorAll('[data-genre]').forEach((b) => b.classList.toggle('on', home.shelf === 'g:' + b.dataset.genre));
+    box.innerHTML = '<p class="muted small">Loading…</p>';
+    const key = home.shelf;
+    try {
+      const list = await catalogueShelf(key);
+      if (home.shelf !== key) return;
+      box.innerHTML = list.length ? shelfGrid(list) : `<div class="empty-mini"><p>Nothing here right now.</p></div>`;
+    } catch { box.innerHTML = `<div class="empty-mini">${icon('wifiOff')}<p>The catalogue did not answer. Try again in a moment.</p></div>`; }
+  };
+
+  s.addEventListener('click', (e) => {
+    const m = e.target.closest('[data-mode]')?.dataset.mode;
+    if (m && m !== home.mode) {
+      home.mode = m;
+      s.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.mode === m));
+      input.placeholder = m === 'people' ? 'A name or @username' : 'Any book, any author';
+      input.focus();
+      runSearch();
+      return;
+    }
+    const sh = e.target.closest('[data-shelf]')?.dataset.shelf;
+    if (sh) { home.shelf = sh; drawShelf(); return; }
+    const g = e.target.closest('[data-genre]')?.dataset.genre;
+    if (g) { home.shelf = home.shelf === 'g:' + g ? 'today' : 'g:' + g; drawShelf(); }
+  });
+  drawShelf();
+
+  // For you, and what the people you follow are doing.
+  if (state.user) {
+    suggestions().then(({ reason, list }) => {
+      if (!list.length || !s.isConnected) return;
+      const sec = s.querySelector('.bh-foryou');
+      sec.querySelector('.sec-sub').textContent = reason ? `Because you loved ${reason}, and books like it.` : 'From the books you rated highest.';
+      sec.querySelector('.bh-fy').innerHTML = shelfRow(list);
+      sec.hidden = false;
+    }).catch(() => {});
+    followingFeed(20).then((rows) => {
+      if (!rows.length || !s.isConnected) return;
+      const sec = s.querySelector('.bh-feed');
+      sec.querySelector('.feed').innerHTML = rows.map(feedItem).join('');
+      sec.hidden = false;
+    }).catch(() => {});
+  }
+
+  // Popular on Margin, the latest reviews and lists, from everyone.
   const pop = s.querySelector('.bh-pop');
   const rv = s.querySelector('.rv-list');
   pop.innerHTML = rv.innerHTML = '<p class="muted small">Loading…</p>';
@@ -136,22 +304,22 @@ export async function renderBooksHome(root, nav) {
     } else s.querySelector('.bh-popular').hidden = true;
     rv.innerHTML = reviews.length ? reviews.map((r) => reviewCard(r, { showBook: true })).join('')
       : `<div class="empty-mini">${icon('review')}<p>No reviews yet. Search a book you have read and be the first to say what you thought.</p></div>`;
+    if (reviews.length) fillReviewStats(rv, reviews);
   }).catch(() => {
     s.querySelector('.bh-popular').hidden = true;
     rv.innerHTML = `<div class="empty-mini">${icon('wifiOff')}<p>Reviews could not load. Check your connection.</p></div>`;
   });
+  recentLists(6).then(async (ls) => {
+    if (!ls.length || !s.isConnected) return;
+    const sec = s.querySelector('.bh-lists');
+    sec.querySelector('.bh-ls').innerHTML = await listCards(ls);
+    sec.hidden = false;
+  }).catch(() => {});
+}
 
-  // Trending on Open Library: fresh every day, so the page is never empty.
-  const tr = s.querySelector('.bh-trend');
-  tr.innerHTML = '<p class="muted small">Loading…</p>';
-  fetch('https://openlibrary.org/trending/daily.json?limit=18').then((r) => r.json()).then((j) => {
-    const list = (j.works || []).filter((d) => d.key && d.title).map((d) => ({
-      id: `ol:${d.key.split('/').pop()}`, title: d.title, authors: (d.author_name || []).slice(0, 2), year: d.first_publish_year || null,
-      cover_url: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg` : '',
-    }));
-    tr.innerHTML = list.length ? shelfGrid(list) : '';
-    if (!list.length) s.querySelector('.bh-trending').hidden = true;
-  }).catch(() => { s.querySelector('.bh-trending').hidden = true; });
+export function personRow(p) {
+  const name = p.display_name || p.username;
+  return `<li><a class="person" href="#u/${esc(p.username)}">${avatar({ name, avatar: p.avatar_url }, 44)}<span><strong>${esc(name)}</strong><span class="small muted">@${esc(p.username)}${p.bio ? ` · ${esc(p.bio.slice(0, 80))}` : ''}</span></span></a></li>`;
 }
 
 /* ---------------- one book's page ---------------- */
@@ -180,6 +348,7 @@ export async function renderBook(root, nav, id) {
         <div class="bp-links">
           ${inLib ? `<button class="btn ghost sm" data-open="${esc(inLib.id)}">${icon('book')}Open in your library</button>` : ''}
           ${!inLib ? `<a class="btn ghost sm" href="#discover" data-free>${icon('cloudDown')}${free ? 'Read it free' : 'Look for a free copy'}</a>` : ''}
+          ${state.user ? `<button class="btn ghost sm" data-addlist>${icon('list')}Add to a list</button>` : ''}
           <button class="btn ghost sm" data-share>${icon('share')}Share</button>
         </div>
       </div>
@@ -230,6 +399,7 @@ export async function renderBook(root, nav, id) {
       const html = rows.map((r) => reviewCard(r)).join('');
       if (append) list.insertAdjacentHTML('beforeend', html);
       else list.innerHTML = html || `<div class="empty-mini">${icon('review')}<p>No reviews yet. Read it? Say what you thought.</p></div>`;
+      if (rows.length) fillReviewStats(list, rows);
       more.hidden = rows.length < 15;
     } catch { if (!append) list.innerHTML = `<p class="muted small">Reviews could not load.</p>`; }
   };
@@ -259,6 +429,7 @@ export async function renderBook(root, nav, id) {
     if (t.closest('[data-free]')) { e.preventDefault(); const { searchDiscover } = await import('./discover.js'); searchDiscover(w.title, id.startsWith('ia:') ? 'archive' : 'gutenberg'); nav('discover'); return; }
     const subj = t.closest('[data-subject]')?.dataset.subject;
     if (subj) { e.preventDefault(); home.q = subj; nav('books'); return; }
+    if (t.closest('[data-addlist]')) { addToListSheet(id); return; }
     if (t.closest('[data-share]')) {
       const url = `${location.origin}${location.pathname}#book/${encodeURIComponent(id)}`;
       try {
@@ -404,3 +575,38 @@ export async function rateLibraryBook(book, opts = {}) {
 }
 
 export function setBooksQuery(q) { home.q = q; }
+
+/* ---------------- add a book to one of your lists ---------------- */
+export async function addToListSheet(workId) {
+  if (!state.user) return;
+  const s = sheet({ title: 'Add to a list', body: '<p class="muted">Loading your lists…</p>' });
+  let lists = await userLists(state.user.id).catch(() => []);
+  const draw = () => {
+    s.body.innerHTML = `${lists.length ? `<ul class="pick-list">${lists.map((l) => {
+      const has = (l.items || []).some((i) => i.work_id === workId);
+      return `<li><button type="button" data-pick="${esc(l.id)}" ${has ? 'disabled' : ''}>${icon(has ? 'check' : 'plus')}<span><strong>${esc(l.title)}</strong><span class="small muted">${l.items?.length || 0} books${l.is_public ? '' : ' · Private'}</span></span></button></li>`;
+    }).join('')}</ul>` : '<p class="muted">You have no lists yet. Make your first one.</p>'}
+    <form class="new-list"><label class="field"><span>New list</span><input name="title" maxlength="100" placeholder="Books that made me cry on a train" required></label>
+    <label class="switch"><input type="checkbox" name="ranked"><span>Ranked list (numbered)</span></label>
+    <div class="row-end"><button class="btn solid" type="submit">Create and add</button></div></form>`;
+  };
+  draw();
+  s.body.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-pick]');
+    if (!b) return;
+    b.disabled = true;
+    try { await addToList(b.dataset.pick, workId); toast('Added to the list', { action: 'Open list', onAction: () => { location.hash = `#list/${b.dataset.pick}`; } }); s.close(); } catch (x) { b.disabled = false; toast(x.message, { tone: 'error' }); }
+  });
+  s.body.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const btn = f.querySelector('[type=submit]');
+    btn.disabled = true;
+    try {
+      const l = await saveList({ title: f.title.value, ranked: f.ranked.checked });
+      await addToList(l.id, workId);
+      toast(`Added to “${l.title}”`, { action: 'Open list', onAction: () => { location.hash = `#list/${l.id}`; } });
+      s.close();
+    } catch (x) { btn.disabled = false; toast(x.message, { tone: 'error' }); }
+  });
+}

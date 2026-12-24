@@ -81,7 +81,7 @@ class Reader {
     this.setLoading(null);
     await this.engine.mount(this.stage);
     this.anns = await annotationsFor(b.id);
-    this.engine.setAnnotations(this.anns);
+    this.paintAnns();
     const startLoc = b.location || (this.doc.kind === 'paged' ? { page: 0 } : { chapter: 0, frac: 0 });
     this.engine.goTo(startLoc);
     this.bindChrome();
@@ -92,7 +92,11 @@ class Reader {
     if (!b.lastOpened && !isTouch()) this.hintOnce();
     await updateBook(b.id, { lastOpened: Date.now(), status: b.status === 'new' || b.status === 'want' ? 'reading' : b.status }, { silent: true });
     this.unsub.push(on('settings', () => this.applyReaderTheme()));
+    import('./together.js').then((m) => { const room = m.takePendingRoom(); if (room && !this.closed) m.attach(this, room); });
   }
+
+  // Your annotations, plus a reading partner's highlights while reading together.
+  paintAnns() { this.engine?.setAnnotations(this.together ? this.anns.concat(this.together.remote) : this.anns); }
 
   template() {
     const b = this.book;
@@ -101,6 +105,7 @@ class Reader {
         <button class="icon-btn" data-act="exit" aria-label="Back to library">${icon('back')}</button>
         <div class="r-title"><strong>${esc(b.title)}</strong><span class="r-sub"></span></div>
         <div class="r-actions">
+          ${state.user ? `<button class="icon-btn" data-act="together" aria-label="Read together">${icon('people')}</button>` : ''}
           <button class="icon-btn" data-act="search" aria-label="Search in book">${icon('search')}</button>
           <button class="icon-btn" data-act="panel" aria-label="Contents and notes">${icon('list')}</button>
           <button class="icon-btn" data-act="bookmark" aria-label="Bookmark this page">${icon('bookmark')}</button>
@@ -171,6 +176,7 @@ class Reader {
       e.stopPropagation();
       ({
         exit: () => this.close(),
+        together: () => import('./together.js').then((m) => m.startTogether(this)),
         search: () => this.openPanel('search'),
         panel: () => this.openPanel('contents'),
         bookmark: () => this.toggleBookmark(),
@@ -484,6 +490,7 @@ class Reader {
     }
     this.updateBookmarkButton();
     this.saveProgress(loc, p);
+    this.together?.local(loc, p);
     if (e.atEnd && p >= 0.985 && this.book.status !== 'finished') this.finish();
   }
 
@@ -716,7 +723,7 @@ class Reader {
       : { ...base, chapter: anchor.chapter, start: anchor.start, end: anchor.end, frac: anchor.frac, order: anchor.chapter * 1e7 + anchor.start };
     const saved = await saveAnnotation(item);
     this.anns.push(saved);
-    this.engine.setAnnotations(this.anns);
+    this.paintAnns();
     return saved;
   }
 
@@ -826,7 +833,7 @@ class Reader {
         st.ann = null;
         await deleteAnnotation(a.id);
         this.anns = this.anns.filter((x) => x.id !== a.id);
-        this.engine.setAnnotations(this.anns);
+        this.paintAnns();
         this.hideWordCard();
         toast('Word unmarked');
       }
@@ -847,7 +854,8 @@ class Reader {
       : { ...base, chapter: a.chapter, start: a.start, end: a.end, frac: a.frac, order: a.chapter * 1e7 + a.start };
     const saved = await saveAnnotation(item);
     this.anns.push(saved);
-    this.engine.setAnnotations(this.anns);
+    this.together?.highlight(saved);
+    this.paintAnns();
     getSelection()?.removeAllRanges();
     this.selAnchor = null;
     this.hidePop();
@@ -860,20 +868,21 @@ class Reader {
     if (i < 0) return;
     const saved = await saveAnnotation({ ...this.anns[i], ...patch });
     this.anns[i] = saved;
-    this.engine.setAnnotations(this.anns);
+    this.paintAnns();
     this.refreshPanel();
     return saved;
   }
 
   async removeAnn(ann, silent = false) {
     await deleteAnnotation(ann.id);
+    if (ann.type === 'highlight') this.together?.unhighlight(ann);
     this.anns = this.anns.filter((x) => x.id !== ann.id);
-    this.engine.setAnnotations(this.anns);
+    this.paintAnns();
     this.refreshPanel();
     this.updateBookmarkButton();
     if (!silent) {
       const label = { highlight: 'Highlight removed', pin: 'Pin removed', bookmark: 'Bookmark removed' }[ann.type] || 'Removed';
-      toast(label, { action: 'Undo', onAction: async () => { const back = await saveAnnotation(ann); this.anns.push(back); this.engine.setAnnotations(this.anns); this.refreshPanel(); this.updateBookmarkButton(); } });
+      toast(label, { action: 'Undo', onAction: async () => { const back = await saveAnnotation(ann); this.anns.push(back); this.paintAnns(); this.refreshPanel(); this.updateBookmarkButton(); } });
     }
   }
 
@@ -905,7 +914,7 @@ class Reader {
       : { ...base, chapter: p.chapter, start: p.start, frac: p.frac, order: p.chapter * 1e7 + p.start };
     const saved = await saveAnnotation(item);
     this.anns.push(saved);
-    this.engine.setAnnotations(this.anns);
+    this.paintAnns();
     this.setTool(null);
     this.editNote(saved);
   }
@@ -942,7 +951,7 @@ class Reader {
       : { bookId: this.id, type: 'bookmark', chapter: loc.chapter, frac: loc.frac, text, order: loc.chapter * 1e7 + loc.frac * 1e6 };
     const saved = await saveAnnotation(item);
     this.anns.push(saved);
-    this.engine.setAnnotations(this.anns);
+    this.paintAnns();
     this.updateBookmarkButton();
     this.refreshPanel();
     toast('Page bookmarked');
@@ -1070,7 +1079,7 @@ class Reader {
     body.onclick = async (e) => {
       const id = e.target.closest('[data-word]')?.dataset.word;
       const del = e.target.closest('[data-del]')?.dataset.del;
-      if (del) { await deleteAnnotation(del); this.anns = this.anns.filter((x) => x.id !== del); this.engine.setAnnotations(this.anns); this.renderWords(body); return; }
+      if (del) { await deleteAnnotation(del); this.anns = this.anns.filter((x) => x.id !== del); this.paintAnns(); this.renderWords(body); return; }
       const a = id && this.anns.find((x) => x.id === id);
       if (!a) return;
       this.panel?.close();
@@ -1325,6 +1334,7 @@ class Reader {
     document.removeEventListener('selectionchange', this.onSelChange);
     document.removeEventListener('visibilitychange', this.onVis);
     this.unsub.forEach((u) => u());
+    this.together?.leave();
     try { await this.wake?.release(); } catch {}
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     this.engine?.destroy();
