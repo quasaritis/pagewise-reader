@@ -2,6 +2,10 @@
 import { $, esc, clamp, debounce, fmtDuration, copyText, reducedMotion, isTouch, uid, download } from './util.js';
 import { icon } from './icons.js';
 import { toast, sheet, promptBox, placeNear, closeTopSheet, trackOverlay } from './ui.js';
+import { ambientSheet, ambientOn, stopAmbient } from './ambient.js';
+import { rollPlan, planReached } from './plan.js';
+import { quoteSheet } from './share.js';
+import { practise } from './practice.js';
 import { state, getBook, updateBook, getFile, annotationsFor, saveAnnotation, deleteAnnotation, logReading, setSettings, on } from './store.js';
 import { openDocument } from './formats.js';
 import { PagedEngine } from './paged.js';
@@ -82,6 +86,7 @@ class Reader {
     this.setLoading(null);
     await this.engine.mount(this.stage);
     this.anns = await annotationsFor(b.id);
+    await rollPlan(b);
     this.paintAnns();
     const startLoc = b.location || (this.doc.kind === 'paged' ? { page: 0 } : { chapter: 0, frac: 0 });
     this.engine.goTo(startLoc);
@@ -163,6 +168,7 @@ class Reader {
       ${canText ? `<button class="tool tool-meaning${this.tool === 'meaning' ? ' on' : ''}" data-act="meaning" aria-pressed="${this.tool === 'meaning'}">${icon('dict')}<span>Meaning</span></button>` : ''}
       <button class="tool${this.tool === 'pin' ? ' on' : ''}" data-act="pin" aria-pressed="${this.tool === 'pin'}">${icon('pin')}<span>Pin note</span></button>
       ${canText ? `<button class="tool${this.speaking ? ' on' : ''}" data-act="speak">${icon(this.speaking ? 'stop' : 'speak')}<span>${this.speaking ? 'Stop' : 'Listen'}</span></button>` : ''}
+      <button class="tool${ambientOn() ? ' on' : ''}" data-act="ambient">${icon('rain')}<span>Sounds</span></button>
       <button class="tool${this.ruler ? ' on' : ''}" data-act="ruler" aria-pressed="${!!this.ruler}">${icon('ruler')}<span>Ruler</span></button>
       ${paged ? `<span class="tool-zoom"><button class="icon-btn sm" data-act="zoom-out" aria-label="Zoom out">${icon('zoomOut')}</button><span class="r-zoom-level">${Math.round((this.engine?.zoom || 1) * 100)}%</span><button class="icon-btn sm" data-act="zoom-in" aria-label="Zoom in">${icon('zoomIn')}</button></span>` : ''}
       <button class="tool" data-act="fullscreen" aria-label="Full screen">${icon(document.fullscreenElement ? 'shrink' : 'expand')}<span>${document.fullscreenElement ? 'Exit full screen' : 'Full screen'}</span></button>`;
@@ -186,6 +192,7 @@ class Reader {
         pin: () => this.setTool(this.tool === 'pin' ? null : 'pin'),
         meaning: () => this.setTool(this.tool === 'meaning' ? null : 'meaning'),
         speak: () => (this.speaking ? this.stopSpeaking() : this.speak()),
+        ambient: () => ambientSheet(() => { if (!this.closed) this.renderToolbar(); }),
         ruler: () => this.toggleRuler(),
         'zoom-in': () => this.engine?.setZoom?.(this.engine.zoom * 1.25),
         'zoom-out': () => this.engine?.setZoom?.(this.engine.zoom / 1.25),
@@ -491,9 +498,11 @@ class Reader {
       $('.r-fill', this.el).style.transform = `scaleX(${p})`;
     }
     this.updateBookmarkButton();
+    if (this.autoSec) this.autoLeft = this.autoSec;
     this.saveProgress(loc, p);
     this.together?.local(loc, p);
     this.listener?.moved();
+    if (planReached(this.book, p)) toast('Today’s part of your plan is done.');
     if (e.atEnd && p >= 0.985 && this.book.status !== 'finished') this.finish();
   }
 
@@ -584,8 +593,8 @@ class Reader {
     pop.innerHTML = `
       ${mode === 'note' ? '' : `<div class="pop-dots">${dots}</div>`}
       <div class="pop-acts">
-        ${mode === 'select' ? `<button data-pop="note">${icon('note')}<span>Note</span></button><button data-pop="copy">${icon('copy')}<span>Copy</span></button><button data-pop="define">${icon('dict')}<span>Define</span></button><button data-pop="web">${icon('globe')}<span>Search</span></button>` : ''}
-        ${mode === 'ann' ? `<button data-pop="note">${icon('note')}<span>${ann.note ? 'Edit note' : 'Add note'}</span></button>${isPin ? '' : `<button data-pop="copy">${icon('copy')}<span>Copy</span></button>`}<button data-pop="delete">${icon('trash')}<span>Remove</span></button>` : ''}
+        ${mode === 'select' ? `<button data-pop="note">${icon('note')}<span>Note</span></button><button data-pop="copy">${icon('copy')}<span>Copy</span></button><button data-pop="share">${icon('share')}<span>Share</span></button><button data-pop="define">${icon('dict')}<span>Define</span></button><button data-pop="web">${icon('globe')}<span>Search</span></button>` : ''}
+        ${mode === 'ann' ? `<button data-pop="note">${icon('note')}<span>${ann.note ? 'Edit note' : 'Add note'}</span></button>${isPin ? '' : `<button data-pop="copy">${icon('copy')}<span>Copy</span></button><button data-pop="share">${icon('share')}<span>Share</span></button>`}<button data-pop="delete">${icon('trash')}<span>Remove</span></button>` : ''}
       </div>
       ${mode === 'ann' && ann.note ? `<p class="pop-note">${esc(ann.note)}</p>` : ''}
       <div class="pop-define" hidden></div>`;
@@ -617,6 +626,7 @@ class Reader {
       const a = this.selAnchor;
       if (act === 'copy') { await copyText(a.text); toast('Copied'); getSelection().removeAllRanges(); this.hidePop(); }
       if (act === 'note') { const h = await this.createHighlight(state.settings.highlightColor, { quiet: true }); if (h) this.editNote(h); }
+      if (act === 'share') { this.hidePop(); getSelection().removeAllRanges(); quoteSheet({ text: a.text, color: state.settings.highlightColor, book: this.book }); }
       if (act === 'define') {
         const single = !/\s/.test(a.text.trim());
         const sel = getSelection();
@@ -630,6 +640,7 @@ class Reader {
       const ann = this.popAnn;
       if (act === 'note') { this.hidePop(); this.editNote(ann); }
       if (act === 'copy') { await copyText(ann.text || ''); toast('Copied'); this.hidePop(); }
+      if (act === 'share') { this.hidePop(); quoteSheet({ text: ann.text, color: ann.color, book: this.book }); }
       if (act === 'delete') { this.hidePop(); this.removeAnn(ann); }
     }
   }
@@ -1041,6 +1052,7 @@ class Reader {
             ${a.note ? `<span class="note-body">${esc(a.note)}</span>` : ''}
           </button>
           <span class="note-acts">
+            ${a.type === 'highlight' ? `<button class="icon-btn sm" data-share="${a.id}" aria-label="Share as a picture">${icon('share')}</button>` : ''}
             ${a.type !== 'bookmark' ? `<button class="icon-btn sm" data-edit="${a.id}" aria-label="Edit note">${icon('edit')}</button>` : ''}
             <button class="icon-btn sm" data-del="${a.id}" aria-label="Remove">${icon('trash')}</button>
           </span>
@@ -1055,6 +1067,8 @@ class Reader {
       const del = e.target.closest('[data-del]')?.dataset.del;
       const ex = e.target.closest('[data-export]')?.dataset.export;
       if (jump) { this.jumpTo(this.anns.find((a) => a.id === jump)); this.panel?.close(); }
+      const share = e.target.closest('[data-share]')?.dataset.share;
+      if (share) { const a = this.anns.find((x) => x.id === share); quoteSheet({ text: a.text, color: a.color, book: this.book }); }
       if (edit) this.editNote(this.anns.find((a) => a.id === edit));
       if (del) this.removeAnn(this.anns.find((a) => a.id === del));
       if (ex) {
@@ -1070,6 +1084,7 @@ class Reader {
     const label = (a) => (this.doc.kind === 'paged' ? `Page ${(a.page ?? 0) + 1}` : this.engine.locLabel({ chapter: a.chapter }));
     body.innerHTML = words.length ? `
       <p class="muted small">Words you looked up in this book. They stay underlined on the page; tap one there to see its meaning again.</p>
+      <button class="btn marker sm" data-practise>${icon('cards')}Practise these words</button>
       <ul class="notes words-list">${words.map((a) => `
         <li class="note-item" data-id="${a.id}">
           <button class="note-jump" data-word="${a.id}">
@@ -1080,6 +1095,11 @@ class Reader {
         </li>`).join('')}</ul>`
       : `<div class="empty-mini">${icon('dict')}<p>Choose Meaning in the toolbar, then tap any word. Its meaning opens right there, and the word stays marked so you can find it again.</p></div>`;
     body.onclick = async (e) => {
+      if (e.target.closest('[data-practise]')) {
+        this.panel?.close();
+        setTimeout(() => practise(this.id, async () => { if (!this.closed) { this.anns = await annotationsFor(this.id); this.paintAnns(); } }), 300);
+        return;
+      }
       const id = e.target.closest('[data-word]')?.dataset.word;
       const del = e.target.closest('[data-del]')?.dataset.del;
       if (del) { await deleteAnnotation(del); this.anns = this.anns.filter((x) => x.id !== del); this.paintAnns(); this.renderWords(body); return; }
@@ -1171,6 +1191,8 @@ class Reader {
           <label class="lbl">Reading direction</label>
           ${seg('rtl', !!e?.rtl, [[false, 'Left to right'], [true, 'Right to left (manga)']])}
           ${this.doc.type === 'comic' ? `<label class="switch"><input type="checkbox" data-check="webtoon" ${v.webtoon ? 'checked' : ''}><span>Webtoon mode: one long strip with no gaps</span></label>` : ''}` : ''}
+        <label class="lbl">Turn pages by themselves</label>
+        ${seg('auto', this.autoSec || 0, [[0, 'Off'], [15, '15 s'], [30, '30 s'], [60, '1 min'], [120, '2 min']])}
         <label class="switch"><input type="checkbox" data-check="flip" ${s.flip ? 'checked' : ''}><span>Page-turn animation</span></label>
         <label class="switch"><input type="checkbox" data-check="tapZones" ${s.tapZones ? 'checked' : ''}><span>Tap the left or right edge to turn pages</span></label>
       </div>
@@ -1212,6 +1234,7 @@ class Reader {
       group.querySelectorAll('[data-v]').forEach((b) => b.setAttribute('aria-pressed', b === btn));
       if (key === 'readerTheme') { await setSettings({ readerTheme: val }); this.applyReaderTheme(); }
       else if (['font', 'lineHeight', 'margins'].includes(key)) { await setSettings({ [key]: val }); this.engine.setOptions({ typography: state.settings }); }
+      else if (key === 'auto') this.setAutoTurn(+val);
       else if (key === 'layout') { saveView({ layout: val }); this.engine.setOptions({ layout: val }); }
       else if (key === 'spread') { saveView({ spread: val }); this.engine.setOptions({ spread: val }); }
       else if (key === 'fit') { saveView({ fit: val }); this.engine.setOptions({ fit: val }); }
@@ -1270,6 +1293,23 @@ class Reader {
     if (!this.closed) this.renderToolbar();
   }
 
+  /* ---------------- hands-free page turning ---------------- */
+  // Counts from the last page change, so turning a page yourself restarts the wait. Any open panel or menu holds it.
+  setAutoTurn(sec) {
+    clearInterval(this.autoT);
+    this.autoSec = sec;
+    this.autoLeft = sec;
+    if (!sec) return;
+    this.autoT = setInterval(() => {
+      const busy = document.visibilityState !== 'visible' || this.speaking || document.querySelector('.sheet-wrap') || !$('.r-pop', this.el).hidden || this.wordCardOpen() || this.scrubbing;
+      if (busy || --this.autoLeft > 0) return;
+      this.autoLeft = sec;
+      if (this.engine?.atEnd && this.engine.progress >= 0.985) { this.setAutoTurn(0); return; }
+      this.next();
+    }, 1000);
+    toast(`Pages turn every ${sec < 60 ? `${sec} seconds` : sec === 60 ? 'minute' : `${sec / 60} minutes`}. Turn it off in reading settings.`);
+  }
+
   /* ---------------- ruler ---------------- */
   toggleRuler() {
     this.ruler = !this.ruler;
@@ -1309,7 +1349,9 @@ class Reader {
     if (this.closed) return;
     this.closed = true;
     this.stopSpeaking();
+    stopAmbient(1.2);
     clearInterval(this.clock);
+    clearInterval(this.autoT);
     this.flushClock?.();
     this.saveProgress.flush?.(this.engine?.location, this.engine?.progress ?? this.book.progress);
     document.removeEventListener('keydown', this.onKey);

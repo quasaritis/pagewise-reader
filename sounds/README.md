@@ -1,0 +1,1 @@
+Background loops for the reader (rain, roof, waves, brook, fire, trees, night, cafe). Rendered with Earshot (github.com/Leonxlnx/earshot) from its designs learned from public-domain recordings; free to use without credit. The app blends each loop's end into its start (`js/ambient.js`).

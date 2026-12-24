@@ -14,6 +14,7 @@ import { renderBooksHome, renderBook } from './books.js';
 import { renderProfile } from './profile.js';
 import { forgetSocial, listenInbox, stopInbox, unreadCount, profileById } from './social.js';
 import { renderList } from './lists.js';
+import { renderHighlights } from './highlights.js';
 import { renderInbox, renderChat } from './messages.js';
 import { renderTogether } from './together.js';
 
@@ -27,7 +28,7 @@ const TABS = [
   ['me', 'Profile', 'user'],
 ];
 // Screens that are not tabs, and the tab that stays lit while they are open.
-const PAGES = { book: 'books', u: 'me', settings: 'me', list: 'books', inbox: 'me', chat: 'me', together: 'me' };
+const PAGES = { book: 'books', u: 'me', settings: 'me', list: 'books', inbox: 'me', chat: 'me', together: 'me', highlights: 'stats' };
 
 /* ---------- theme ---------- */
 const dark = matchMedia('(prefers-color-scheme: dark)');
@@ -140,6 +141,7 @@ async function render() {
   if (name === 'book') await renderBook(main, nav, r.id);
   if (name === 'discover') renderDiscover(main, nav);
   if (name === 'stats') await renderStats(main, nav);
+  if (name === 'highlights') await renderHighlights(main, nav);
   if (name === 'me') await renderProfile(main, nav, '', r.id);
   if (name === 'u') await renderProfile(main, nav, r.id, r.extra);
   if (name === 'settings') await renderSettings(main, nav);
@@ -161,7 +163,7 @@ function $$tabs(name) {
 const refresh = debounce(() => {
   updateChrome();
   if (readerOpen() || current === 'welcome' || current === 'read') return;
-  if (document.querySelector('.sheet-wrap')) return; // do not yank a screen while a sheet is open over it
+  if (document.querySelector('.sheet-wrap')) { refresh(); return; } // do not yank a screen while a sheet is open over it: wait for it to close
   const screen = current.split('/')[0];
   if (['library', 'stats'].includes(screen)) render();
 }, 150);

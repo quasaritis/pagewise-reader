@@ -9,6 +9,11 @@ A free reader for phone and computer, installable as a PWA. It opens PDF, EPUB, 
 - Meaning tool: tap any word for its meaning in Hindi or another language, with definitions, the sentence it came from and a Words list
 - Highlighter in five colours, pinned notes, bookmarks, search inside the book, notes export, reading ruler
 - Listen to any PDF or text book: 21 natural voices (17 women, 4 men, English and Hindi) that run on the device, offline after one download
+- Background sounds while reading or listening: rain, waves, campfire and five more, on seamless loops, offline once played
+- Share a highlight as a picture (story or square), and a year-in-books card
+- Every highlight from every book on one searchable page
+- Word practice: the words you looked up come back at growing gaps
+- Finish-by dates that say how far to read today, a yearly book goal, and pages that turn by themselves
 - Reading goal, streaks and a 16-week activity map
 - Free books from Project Gutenberg, Open Library and the Internet Archive
 - Sign in with Google, email and password, or read as a guest; signed-in libraries sync through Supabase

@@ -1,5 +1,6 @@
 // The library: continue-reading hero, shelves, search, sort, and importing books.
 import { $, esc, fmtBytes, fmtDuration, fmtAgo, coverTone, debounce, h, dayKey, download } from './util.js';
+import { rollPlan, planFor, planSheet } from './plan.js';
 import { icon } from './icons.js';
 import { toast, sheet, confirmBox, promptBox } from './ui.js';
 import { state, addBook, updateBook, removeBook, restoreBook, coverURL, setCover, getFile, getCover, annotationsFor, readingLog, on } from './store.js';
@@ -114,6 +115,8 @@ function dropArt() {
 async function renderHero(host, nav) {
   const current = [...state.books].filter((b) => b.lastOpened && b.status !== 'finished').sort((a, b) => b.lastOpened - a.lastOpened)[0];
   if (!current) { host.innerHTML = ''; return; }
+  await rollPlan(current);
+  const plan = planFor(current);
   const goal = state.settings.goalMinutes * 60;
   const today = await todaySeconds();
   const pct = Math.round((current.progress || 0) * 100);
@@ -137,12 +140,14 @@ async function renderHero(host, nav) {
         <button class="btn solid" data-open="${current.id}">${icon('book')}Continue reading</button>
         <button class="btn ghost" data-import="file">${icon('upload')}Add books</button>
       </div>
+      ${plan ? `<button class="hero-plan${plan.done ? ' done' : ''}" data-plan aria-label="${esc(plan.text)} Change the plan.">${icon(plan.done ? 'check' : 'calendar')}<span><strong>${esc(plan.short)}</strong>${esc(plan.until)}</span></button>` : ''}
       <p class="hero-today">${today >= goal ? `Daily goal met: ${fmtDuration(today)} read today.` : `${fmtDuration(today)} of your ${state.settings.goalMinutes} min goal today.`}</p>
     </div>
     ${quote ? `<p class="hero-quote"><span class="hlq c-yellow" style="color:#141519">${esc(quote)}</span></p>` : ''}
   </section>`;
   bindImports(host);
   host.addEventListener('click', (e) => {
+    if (e.target.closest('[data-plan]')) { planSheet(current.id); return; }
     const id = e.target.closest('[data-open]')?.dataset.open;
     if (id) nav('read', id);
   });
@@ -265,6 +270,7 @@ export async function openDetails(id, nav) {
     <div class="act-list">
       <button data-d="rate">${icon('review')}Rate and review on Margin</button>
       <button data-d="pin">${icon('pinTop')}${b.pinned ? 'Unpin from top of library' : 'Pin to top of library'}</button>
+      ${b.status !== 'finished' ? `<button data-d="plan">${icon('calendar')}${b.plan ? 'Change the finish date' : 'Finish by a date'}</button>` : ''}
       ${b.status !== 'want' ? `<button data-d="want">${icon('bookmark')}Move to Want to read</button>` : ''}
       ${b.status !== 'finished' ? `<button data-d="finish">${icon('check')}Mark as finished</button>` : `<button data-d="reread">${icon('refresh')}Read again from the start</button>`}
       ${b.progress && b.status !== 'finished' ? `<button data-d="reset">${icon('undo')}Reset progress</button>` : ''}
@@ -287,6 +293,7 @@ export async function openDetails(id, nav) {
     if (d === 'open') { s.close(); nav('read', id); }
     if (d === 'rate') { s.close(); const { rateLibraryBook } = await import('./books.js'); rateLibraryBook(b); }
     if (d === 'fav') { await updateBook(id, { favorite: !b.favorite }); toast(b.favorite ? 'Added to favourites' : 'Removed from favourites'); s.close(); }
+    if (d === 'plan') { s.close(); planSheet(id); }
     if (d === 'pin') { await updateBook(id, { pinned: !b.pinned }); toast(b.pinned ? 'Pinned to the top' : 'Unpinned'); s.close(); }
     if (d === 'want') { await updateBook(id, { status: 'want' }); toast('Moved to Want to read'); s.close(); }
     if (d === 'finish') { await updateBook(id, { status: 'finished', finishedAt: Date.now(), progress: 1 }); s.close(); toast('Marked as finished', { action: 'Rate it', duration: 6000, onAction: async () => { const { rateLibraryBook } = await import('./books.js'); rateLibraryBook(b); } }); }

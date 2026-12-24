@@ -1,6 +1,7 @@
 // Listen to a book: natural voices that run on the reader's own device, or the device's built-in voice.
 // The speech engine lives in /voice and is downloaded once, then works offline.
 import { $, esc, clamp } from './util.js';
+import { stopAmbient } from './ambient.js';
 import { icon } from './icons.js';
 import { toast, sheet, confirmBox } from './ui.js';
 import { state, setSettings } from './store.js';
@@ -591,7 +592,7 @@ export class Listener {
       clearTimeout(this.sleepT);
       this.sleepFor = 0; this.endPart = null;
       if (v === 'end') { this.endPart = this.pos?.part ?? this.src.here; toast('Listening stops at the end of this chapter.'); }
-      else if (+v) { this.sleepFor = +v; this.sleepT = setTimeout(() => { this.sleepFor = 0; this.pause(); }, v * 60e3); toast(`Listening stops in ${v} minutes.`); }
+      else if (+v) { this.sleepFor = +v; this.sleepT = setTimeout(() => { this.sleepFor = 0; this.pause(); stopAmbient(8); this.r.renderToolbar(); }, v * 60e3); toast(`Listening stops in ${v} minutes.`); }
       this.draw(); sh.close();
     });
   }

@@ -17,6 +17,8 @@ export const DEFAULT_SETTINGS = {
   spread: 'auto',           // auto | single | double
   flip: true,               // page-turn animation
   goalMinutes: 20,
+  yearGoal: 0,              // books to finish this year; 0 is no goal
+  ambientVolume: 45,        // background sounds, 5..100
   highlightColor: 'yellow',
   meaningLang: 'hi',
   tapZones: true,

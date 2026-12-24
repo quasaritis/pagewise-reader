@@ -3,6 +3,8 @@ import { esc, dayKey, parseDay, fmtDuration, fmtAgo } from './util.js';
 import { icon } from './icons.js';
 import { state, readingLog, allAnnotations, setSettings } from './store.js';
 import { coverHTML } from './library.js';
+import { wordCards, practicePanel, practise } from './practice.js';
+import { yearInfo, yearSheet, thisYear } from './share.js';
 
 export async function streakInfo() {
   const log = await readingLog();
@@ -66,6 +68,13 @@ export async function renderStats(root, nav) {
   const pct = Math.min(1, today / goal);
   const left = Math.max(0, goal - today);
 
+  const words = await wordCards();
+  const yr = thisYear();
+  const y = await yearInfo(yr);
+  const last = log.some((l) => l.day.startsWith(`${yr - 1}-`) && l.seconds > 0);
+  const yg = state.settings.yearGoal || 0;
+  const read = y.finished.length;
+
   root.innerHTML = `<div class="screen">
     <div class="screen-head"><div><h1>Reading</h1><p>Time is counted only while a book is open and you are actually reading.</p></div></div>
     <div class="stats-top">
@@ -91,12 +100,19 @@ export async function renderStats(root, nav) {
       <div><strong>${totalPages.toLocaleString()}</strong><span>Pages turned</span></div>
       <div><strong>${highlights.length}</strong><span>${highlights.length === 1 ? 'Highlight' : 'Highlights'}</span></div>
     </div>
+    <section class="panel split">
+      <div><h2>${yg ? `${read} of ${yg} books in ${yr}` : `${read} ${read === 1 ? 'book' : 'books'} finished in ${yr}`}</h2>
+        ${yg ? `<div class="bar"><i style="transform:scaleX(${Math.min(1, read / yg)})"></i></div>` : '<p class="muted">Set how many books you want to finish this year.</p>'}
+        <div class="year-goal"><span>Goal for the year</span><button class="icon-btn sm" data-yg="-1" aria-label="One less" ${yg ? '' : 'disabled'}>${icon('minus')}</button><strong>${yg || 'None'}</strong><button class="icon-btn sm" data-yg="1" aria-label="One more">${icon('plus')}</button></div></div>
+      <div class="split-acts">${y.seconds ? `<button class="btn solid" data-year="${yr}">${icon('sparkle')}See your ${yr} in books</button>` : ''}${last ? `<button class="btn ghost" data-year="${yr - 1}">Your ${yr - 1}</button>` : ''}</div>
+    </section>
+    ${practicePanel(words)}
     <section class="panel">
       <h2>Last 16 weeks</h2>
       <div class="heat">${cells.join('')}</div>
       <div class="heat-legend">Less <i></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i> More</div>
     </section>
-    ${quotes.length ? `<section class="panel"><h2>Recent highlights</h2><div class="quotes">${quotes.map((q) => `<button class="quote" data-open="${q.bookId}" data-ann="${q.id}"><span><span class="hlq c-${q.color || 'yellow'}">${esc(q.text.length > 260 ? q.text.slice(0, 260) + '…' : q.text)}</span></span>${q.note ? `<span style="font-family:var(--f-ui);font-size:14.5px">${esc(q.note)}</span>` : ''}<small>${esc(titleOf(q.bookId))} · ${fmtAgo(q.createdAt)}</small></button>`).join('')}</div></section>` : ''}
+    ${quotes.length ? `<section class="panel"><div class="panel-head"><h2>Recent highlights</h2><a class="btn ghost sm" href="#highlights">See all ${highlights.length}</a></div><div class="quotes">${quotes.map((q) => `<button class="quote" data-open="${q.bookId}" data-ann="${q.id}"><span><span class="hlq c-${q.color || 'yellow'}">${esc(q.text.length > 260 ? q.text.slice(0, 260) + '…' : q.text)}</span></span>${q.note ? `<span style="font-family:var(--f-ui);font-size:14.5px">${esc(q.note)}</span>` : ''}<small>${esc(titleOf(q.bookId))} · ${fmtAgo(q.createdAt)}</small></button>`).join('')}</div></section>` : ''}
     <section class="panel">
       <h2>Finished</h2>
       ${finished.length ? `<div class="finished-list">${(await Promise.all(finished.slice(0, 30).map(async (b) => `<button data-open="${b.id}">${await coverHTML(b, true)}<span><strong>${esc(b.title)}</strong><br><span class="small muted">${esc(b.author || '')}</span></span><span class="when">${b.finishedAt ? new Date(b.finishedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : ''}</span></button>`))).join('')}</div>` : '<p class="muted">The books you finish will be kept here, with the date you closed them.</p>'}
@@ -106,6 +122,15 @@ export async function renderStats(root, nav) {
   root.firstElementChild.addEventListener('click', async (e) => {
     const g = e.target.closest('[data-goal]')?.dataset.goal;
     if (g) { await setSettings({ goalMinutes: Number(g) }); renderStats(root, nav); return; }
+    const step = e.target.closest('[data-yg]')?.dataset.yg;
+    if (step) {
+      // The first tap starts from a book a month.
+      const next = yg || step < 0 ? Math.max(0, yg + Number(step)) : Math.max(12, read + 1);
+      await setSettings({ yearGoal: next }); renderStats(root, nav); return;
+    }
+    const year = e.target.closest('[data-year]')?.dataset.year;
+    if (year) { yearSheet(+year); return; }
+    if (e.target.closest('[data-practise]')) { practise(); return; }
     const open = e.target.closest('[data-open]');
     if (open && state.books.some((b) => b.id === open.dataset.open)) nav('read', open.dataset.open, open.dataset.ann);
   });
