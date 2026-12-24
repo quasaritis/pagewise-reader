@@ -1,9 +1,9 @@
 // Margin service worker: the app opens offline. Books themselves live in IndexedDB, not here.
-const VERSION = 'margin-v9';
+const VERSION = 'margin-v10';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css', 'fonts/fonts.css',
   'js/app.js', 'js/util.js', 'js/db.js', 'js/store.js', 'js/icons.js', 'js/ui.js', 'js/formats.js', 'js/paged.js', 'js/flow.js',
-  'js/reader.js', 'js/cloud.js', 'js/celebrate.js', 'js/library.js', 'js/discover.js', 'js/dict.js', 'js/stats.js', 'js/account.js', 'js/social.js', 'js/books.js', 'js/profile.js', 'js/lists.js', 'js/messages.js', 'js/together.js',
+  'js/reader.js', 'js/cloud.js', 'js/celebrate.js', 'js/library.js', 'js/discover.js', 'js/dict.js', 'js/stats.js', 'js/account.js', 'js/social.js', 'js/books.js', 'js/profile.js', 'js/lists.js', 'js/messages.js', 'js/together.js', 'js/listen.js',
   'lib/jszip.min.js', 'lib/supabase.js', 'lib/pdfjs/pdf.min.js', 'lib/pdfjs/pdf.worker.min.js',
   'icons/icon.svg', 'icons/icon-192.png',
   'fonts/schibstedgrotesk-normal-400-900-latin.woff2', 'fonts/literata-normal-300-800-latin.woff2',
@@ -15,7 +15,7 @@ self.addEventListener('install', (e) => {
 
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
-    for (const k of await caches.keys()) if (k !== VERSION && k !== SHARE) await caches.delete(k);
+    for (const k of await caches.keys()) if (k !== VERSION && k !== SHARE && k !== VOICES) await caches.delete(k);
     await self.clients.claim();
   })());
 });
@@ -23,6 +23,8 @@ self.addEventListener('activate', (e) => {
 // Files shared to Margin from other apps (Android share sheet) arrive as a POST to ./share-target.
 // They wait in a cache until the page picks them up, then the page opens with ?shared=1.
 const SHARE = 'margin-share';
+// The downloaded voice engine. Kept across app updates; see js/listen.js.
+const VOICES = 'margin-voices-1';
 const EXT = { 'application/pdf': 'pdf', 'application/epub+zip': 'epub', 'application/zip': 'zip', 'application/vnd.rar': 'rar',
   'application/x-rar-compressed': 'rar', 'application/x-7z-compressed': '7z', 'application/x-tar': 'tar', 'text/plain': 'txt',
   'text/markdown': 'md', 'text/html': 'html' };
@@ -53,6 +55,19 @@ self.addEventListener('fetch', (e) => {
   if (url.origin !== location.origin) return; // libraries, Supabase and book downloads go straight to the network
   if (url.pathname.endsWith('.apk')) return; // the Android app download is never cached
 
+  // Before the page rule below: the engine opens in a frame, and must never be saved as the app's own page.
+  if (url.pathname.startsWith('/voice/')) {
+    // Big voice files come from the download on this device; the two small scripts refresh when online.
+    const fresh = /\/(engine\.html|worker\.js)$/.test(url.pathname);
+    e.respondWith((async () => {
+      const c = await caches.open(VOICES);
+      const hit = await c.match(url.pathname);
+      if (!hit) return fetch(req);
+      if (!fresh) return hit;
+      return fetch(req).then((res) => { if (!res.ok) return hit; c.put(url.pathname, res.clone()); return res; }).catch(() => hit);
+    })());
+    return;
+  }
   if (req.mode === 'navigate') {
     e.respondWith(fetch(req).then((res) => {
       // Keep only real pages as the offline copy, never a download.

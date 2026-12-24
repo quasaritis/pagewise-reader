@@ -7,7 +7,8 @@ A free reader for phone and computer, installable as a PWA. It opens PDF, EPUB, 
 - Library with progress, last position, shelves (reading, want to read, finished, favourites), search and sort
 - Reader with page-flip spreads for PDF and comics, reflowing pages for EPUB and text
 - Meaning tool: tap any word for its meaning in Hindi or another language, with definitions, the sentence it came from and a Words list
-- Highlighter in five colours, pinned notes, bookmarks, search inside the book, notes export, read aloud, reading ruler
+- Highlighter in five colours, pinned notes, bookmarks, search inside the book, notes export, reading ruler
+- Listen to any PDF or text book: 21 natural voices (17 women, 4 men, English and Hindi) that run on the device, offline after one download
 - Reading goal, streaks and a 16-week activity map
 - Free books from Project Gutenberg, Open Library and the Internet Archive
 - Sign in with Google, email and password, or read as a guest; signed-in libraries sync through Supabase

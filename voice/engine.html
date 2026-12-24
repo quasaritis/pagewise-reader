@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><title>Margin voice engine</title>
+<script type="module">
+// Runs in a hidden frame of its own so it can use every processor core
+// (Document-Isolation-Policy, see vercel.json) without changing the rest of the app.
+const w = new Worker('./worker.js', { type: 'module' });
+w.onmessage = (e) => parent.postMessage({ voice: 1, ...e.data }, location.origin);
+w.onerror = (e) => parent.postMessage({ voice: 1, type: 'fatal', error: e.message || 'The voice engine stopped.' }, location.origin);
+addEventListener('message', (e) => { if (e.origin === location.origin && e.source === parent && e.data?.voice) w.postMessage(e.data, e.data.model ? [e.data.model] : []); });
+</script>

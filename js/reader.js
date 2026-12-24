@@ -8,6 +8,7 @@ import { PagedEngine } from './paged.js';
 import { FlowEngine } from './flow.js';
 import { ensureBookFile } from './cloud.js';
 import { celebrate } from './celebrate.js';
+import { Listener, openVoices, canStart } from './listen.js';
 import { lookup, cachedMeaning, cleanWord, isWordChar, sentenceAround, sayWord, MEANING_LANGS, langName } from './dict.js';
 
 const COLORS = [
@@ -161,7 +162,7 @@ class Reader {
       ${canText ? `<button class="tool${this.tool === 'marker' ? ' on' : ''}" data-act="marker" aria-pressed="${this.tool === 'marker'}"><span class="swatch c-${c}"></span>${icon('marker')}<span>Highlight</span></button>` : ''}
       ${canText ? `<button class="tool tool-meaning${this.tool === 'meaning' ? ' on' : ''}" data-act="meaning" aria-pressed="${this.tool === 'meaning'}">${icon('dict')}<span>Meaning</span></button>` : ''}
       <button class="tool${this.tool === 'pin' ? ' on' : ''}" data-act="pin" aria-pressed="${this.tool === 'pin'}">${icon('pin')}<span>Pin note</span></button>
-      ${canText ? `<button class="tool${this.speaking ? ' on' : ''}" data-act="speak">${icon(this.speaking ? 'stop' : 'speak')}<span>${this.speaking ? 'Stop' : 'Read aloud'}</span></button>` : ''}
+      ${canText ? `<button class="tool${this.speaking ? ' on' : ''}" data-act="speak">${icon(this.speaking ? 'stop' : 'speak')}<span>${this.speaking ? 'Stop' : 'Listen'}</span></button>` : ''}
       <button class="tool${this.ruler ? ' on' : ''}" data-act="ruler" aria-pressed="${!!this.ruler}">${icon('ruler')}<span>Ruler</span></button>
       ${paged ? `<span class="tool-zoom"><button class="icon-btn sm" data-act="zoom-out" aria-label="Zoom out">${icon('zoomOut')}</button><span class="r-zoom-level">${Math.round((this.engine?.zoom || 1) * 100)}%</span><button class="icon-btn sm" data-act="zoom-in" aria-label="Zoom in">${icon('zoomIn')}</button></span>` : ''}
       <button class="tool" data-act="fullscreen" aria-label="Full screen">${icon(document.fullscreenElement ? 'shrink' : 'expand')}<span>${document.fullscreenElement ? 'Exit full screen' : 'Full screen'}</span></button>`;
@@ -238,6 +239,7 @@ class Reader {
     if (e.target.closest?.('input, textarea, [contenteditable]') && e.key !== 'Escape') return;
     if (document.querySelector('.sheet-wrap.open') && e.key !== 'Escape') return;
     const k = e.key;
+    if (k === ' ' && this.listener && !e.shiftKey) { e.preventDefault(); this.listener.toggle(); return; }
     const rtl = this.engine?.rtl;
     const map = {
       ArrowRight: () => (rtl ? this.prev(true) : this.next(true)),
@@ -491,6 +493,7 @@ class Reader {
     this.updateBookmarkButton();
     this.saveProgress(loc, p);
     this.together?.local(loc, p);
+    this.listener?.moved();
     if (e.atEnd && p >= 0.985 && this.book.status !== 'finished') this.finish();
   }
 
@@ -1142,7 +1145,6 @@ class Reader {
     const e = this.engine;
     const v = this.book.view || {};
     const seg = (name, cur, opts) => `<div class="seg" data-set="${name}">${opts.map(([val, label]) => `<button data-v="${val}" aria-pressed="${String(cur) === String(val)}">${label}</button>`).join('')}</div>`;
-    const voices = (speechSynthesis?.getVoices?.() || []).filter((x) => /en|hi/i.test(x.lang));
     const body = `
       <div class="set-group">
         <h3>Page colour</h3>
@@ -1181,15 +1183,16 @@ class Reader {
       </div>
       ${(this.doc.kind === 'reflow' || this.doc.type === 'pdf') ? `
       <div class="set-group">
-        <h3>Read aloud</h3>
+        <h3>Listen</h3>
         <label class="lbl">Speed <output data-out="ttsRate">${(s.ttsRate || 1).toFixed(1)}×</output></label>
         <input type="range" min="0.6" max="2" step="0.1" value="${s.ttsRate || 1}" data-range="ttsRate" aria-label="Reading speed">
-        ${voices.length ? `<label class="field"><span>Voice</span><select data-select="ttsVoice"><option value="">Device default</option>${voices.map((x) => `<option value="${esc(x.name)}" ${s.ttsVoice === x.name ? 'selected' : ''}>${esc(x.name)} (${esc(x.lang)})</option>`).join('')}</select></label>` : ''}
+        <button class="btn ghost" data-voices>${icon('speak')}Choose a voice</button>
       </div>` : ''}
       <p class="muted small">Shortcuts: arrows or space to turn, B bookmark, H highlight, T contents, / search, F full screen.</p>`;
     const sh = sheet({ title: 'Reading settings', body, className: 'side' });
     const saveView = (patch) => { this.book.view = { ...(this.book.view || {}), ...patch }; updateBook(this.id, { view: this.book.view }, { silent: true }); };
     sh.body.addEventListener('click', async (ev) => {
+      if (ev.target.closest('[data-voices]')) { sh.close(); openVoices(this); return; }
       const btn = ev.target.closest('[data-v]');
       const step = ev.target.closest('[data-step]')?.dataset.step;
       if (step) {
@@ -1244,47 +1247,27 @@ class Reader {
 
   applyFontSoon = debounce(() => this.engine?.setOptions({ typography: state.settings }), 180);
 
-  /* ---------------- read aloud ---------------- */
+  /* ---------------- listen ---------------- */
   async speak() {
-    if (!('speechSynthesis' in window)) { toast('Read aloud is not available in this browser.'); return; }
+    if (await canStart()) this.beginListening(); else openVoices(this);
+  }
+
+  beginListening() {
+    if (this.closed || !this.engine) return;
     this.speaking = true;
     this.renderToolbar();
-    const s = state.settings;
-    const readPage = async () => {
-      if (!this.speaking) return;
-      const text = (await this.engine.visibleText()).trim();
-      if (!text) {
-        if (await this.engine.next({ instant: true })) return setTimeout(readPage, 350);
-        return this.stopSpeaking();
-      }
-      const chunks = text.match(/[^.!?।]+[.!?।]*\s*/g) || [text];
-      let i = 0;
-      const sayNext = () => {
-        if (!this.speaking) return;
-        if (i >= chunks.length) {
-          Promise.resolve(this.engine.next({ instant: true })).then((moved) => (moved ? setTimeout(readPage, 400) : this.stopSpeaking()));
-          return;
-        }
-        const u = new SpeechSynthesisUtterance(chunks[i++]);
-        u.rate = s.ttsRate || 1;
-        const voice = speechSynthesis.getVoices().find((v) => v.name === s.ttsVoice);
-        if (voice) u.voice = voice;
-        else if (this.doc.lang) u.lang = this.doc.lang;
-        u.onend = sayNext;
-        u.onerror = () => this.stopSpeaking();
-        this.touch();
-        speechSynthesis.speak(u);
-      };
-      sayNext();
-    };
-    readPage();
-    toast('Reading aloud. Pages turn on their own.');
+    this.toggleChrome(true);
+    if (this.listener) { this.listener.revoice(); return; }
+    this.listener = new Listener(this);
+    this.listener.start();
   }
 
   stopSpeaking() {
+    if (!this.speaking && !this.listener) return;
     this.speaking = false;
-    try { speechSynthesis.cancel(); } catch {}
-    this.renderToolbar();
+    this.listener?.destroy();
+    this.listener = null;
+    if (!this.closed) this.renderToolbar();
   }
 
   /* ---------------- ruler ---------------- */
