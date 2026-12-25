@@ -15,6 +15,9 @@ import { celebrate } from './celebrate.js';
 import { Listener, openVoices, canStart } from './listen.js';
 import { bindInk, penBar, penClick, startInk } from './ink.js';
 import { translateSheet } from './translate.js';
+import { joinText, hasText, textSheet } from './ocr.js';
+import { recap } from './recap.js';
+import { setFocus } from './focus.js';
 import { lookup, cachedMeaning, cleanWord, isWordChar, sentenceAround, sayWord, MEANING_LANGS, langName } from './dict.js';
 
 const COLORS = [
@@ -33,6 +36,7 @@ export async function openReader(bookId, root, { onExit, annId } = {}) {
   const r = new Reader(bookId, root, onExit);
   active = r;
   await r.start();
+  if (r.engine && !annId && state.settings.recap) recap(r, r.lastRead);
   if (annId && r.engine) { const a = r.anns.find((x) => x.id === annId); if (a) r.jumpTo(a); }
   return r;
 }
@@ -54,6 +58,7 @@ class Reader {
   /* ---------------- start ---------------- */
   async start() {
     const b = this.book;
+    this.lastRead = b.lastOpened;
     this.root.innerHTML = this.template();
     this.el = this.root.firstElementChild;
     this.stage = $('.r-stage', this.el);
@@ -68,6 +73,7 @@ class Reader {
       }
       if (!file) throw new Error('The file for this book is not on this device yet.');
       this.doc = await openDocument(b, file, (p) => this.setLoading(p));
+      await joinText(this.doc, b.id);
     } catch (err) {
       console.error(err);
       this.setLoading(null);
@@ -128,6 +134,7 @@ class Reader {
         <div class="r-filter" aria-hidden="true"></div>
         <div class="r-ruler" hidden aria-hidden="true"><div class="r-ruler-band"></div></div>
         <button class="r-back" data-act="goback" hidden></button>
+        <div class="r-job" role="status" hidden></div>
         <div class="r-loading" hidden><span class="r-loading-mark"></span><p></p></div>
       </div>
       <footer class="r-bottom">
@@ -136,7 +143,7 @@ class Reader {
           <input class="r-range" type="range" min="0" max="1000" step="1" value="0" aria-label="Position in book">
           <div class="r-tip" hidden><div class="r-tip-thumb"></div><span></span></div>
         </div>
-        <div class="r-meta"><span class="r-pos"></span><span class="r-left"></span></div>
+        <div class="r-meta"><span class="r-pos"></span><button class="r-focus" data-act="focus" aria-label="Reading timer" hidden></button><span class="r-left"></span></div>
         <div class="r-tools"></div>
       </footer>
       <div class="r-pop" hidden role="toolbar" aria-label="Selection tools"></div>
@@ -169,15 +176,17 @@ class Reader {
     if (this.tool === 'draw') { tools.innerHTML = penBar(this); return; }
     const c = state.settings.highlightColor;
     const paged = this.doc?.kind === 'paged';
-    const canText = this.doc && (this.doc.kind === 'reflow' || this.doc.type === 'pdf');
+    const canText = this.doc && hasText(this.doc);
     tools.innerHTML = `
       ${canText ? `<button class="tool${this.tool === 'marker' ? ' on' : ''}" data-act="marker" aria-pressed="${this.tool === 'marker'}"><span class="swatch c-${c}"></span>${icon('marker')}<span>Highlight</span></button>` : ''}
       ${canText ? `<button class="tool tool-meaning${this.tool === 'meaning' ? ' on' : ''}" data-act="meaning" aria-pressed="${this.tool === 'meaning'}">${icon('dict')}<span>Meaning</span></button>` : ''}
+      ${this.doc?.type === 'comic' ? `<button class="tool" data-act="panels">${icon('panels')}<span>Panels</span></button>` : ''}
+      ${this.doc?.type === 'comic' || this.pictures ? `<button class="tool" data-act="ocr">${icon('textscan')}<span>Get text</span></button>` : ''}
       ${paged ? `<button class="tool" data-act="draw">${icon('pen')}<span>Draw</span></button>` : ''}
       <button class="tool${this.tool === 'pin' ? ' on' : ''}" data-act="pin" aria-pressed="${this.tool === 'pin'}">${icon('pin')}<span>Pin note</span></button>
       ${canText ? `<button class="tool${this.speaking ? ' on' : ''}" data-act="speak">${icon(this.speaking ? 'stop' : 'speak')}<span>${this.speaking ? 'Stop' : 'Listen'}</span></button>` : ''}
       <button class="tool${ambientOn() ? ' on' : ''}" data-act="ambient">${icon('rain')}<span>Sounds</span></button>
-      <button class="tool${this.ruler ? ' on' : ''}" data-act="ruler" aria-pressed="${!!this.ruler}">${icon('ruler')}<span>Ruler</span></button>
+      ${canText ? `<button class="tool${this.ruler ? ' on' : ''}" data-act="ruler" aria-pressed="${!!this.ruler}">${icon('ruler')}<span>Ruler</span></button>` : ''}
       ${paged ? `<span class="tool-zoom"><button class="icon-btn sm" data-act="zoom-out" aria-label="Zoom out">${icon('zoomOut')}</button><span class="r-zoom-level">${Math.round((this.engine?.zoom || 1) * 100)}%</span><button class="icon-btn sm" data-act="zoom-in" aria-label="Zoom in">${icon('zoomIn')}</button></span>` : ''}
       <button class="tool" data-act="fullscreen" aria-label="Full screen">${icon(document.fullscreenElement ? 'shrink' : 'expand')}<span>${document.fullscreenElement ? 'Exit full screen' : 'Full screen'}</span></button>`;
   }
@@ -200,6 +209,10 @@ class Reader {
         marker: () => this.setTool(this.tool === 'marker' ? null : 'marker'),
         pin: () => this.setTool(this.tool === 'pin' ? null : 'pin'),
         draw: () => this.setTool('draw'),
+        panels: () => this.openPanels(),
+        ocr: () => { this.hidePop(); textSheet(this); },
+        'ocr-stop': () => this.ocrJob?.stop(),
+        focus: () => this.askFocus(),
         goback: () => this.goBack(),
         meaning: () => this.setTool(this.tool === 'meaning' ? null : 'meaning'),
         speak: () => (this.speaking ? this.stopSpeaking() : this.speak()),
@@ -520,10 +533,46 @@ class Reader {
     this.updateBookmarkButton();
     if (this.autoSec) this.autoLeft = this.autoSec;
     this.saveProgress(loc, p);
+    this.checkPictures();
+    if (this.recapEl && Math.abs(this.recapAt - p) > 0.0001) this.hideRecap();
     this.together?.local(loc, p);
     this.listener?.moved();
     if (planReached(this.book, p)) toast('Today’s part of your plan is done.');
     if (e.atEnd && p >= 0.985 && this.book.status !== 'finished') this.finish();
+  }
+
+  // A scanned PDF has pages without words: offer to read them from the picture.
+  checkPictures = debounce(async () => {
+    if (this.closed || this.doc.type !== 'pdf') return;
+    const i = this.engine.visiblePages()[0];
+    let own = 'x';
+    try { own = await this.doc.ownText(i); } catch {}
+    const pictures = !own.trim();
+    if (this.closed || pictures === !!this.pictures) return;
+    this.pictures = pictures;
+    this.renderToolbar();
+  }, 200);
+
+  openPanels() {
+    this.stopSpeaking();
+    this.setTool(null);
+    this.hidePop();
+    import('./panels.js').then((m) => { if (!this.closed && !this.speed) m.panelView(this); });
+  }
+
+  hideRecap() {
+    const el = this.recapEl;
+    if (!el) return;
+    this.recapEl = null;
+    el.classList.add('out');
+    setTimeout(() => el.remove(), 200);
+  }
+
+  askFocus() {
+    const { min, rest } = this.focus || {};
+    if (!min) return;
+    const s = sheet({ title: rest ? 'You are on a break' : `Reading timer, ${min} minutes`, body: `<p>${rest ? 'Margin tells you when it is over.' : 'Only time with the book on screen counts.'}</p><div class="row-end"><button class="btn ghost" data-f="stop">${rest ? 'End the break' : 'Stop the timer'}</button><button class="btn solid" data-f="go">Keep going</button></div>` });
+    s.body.addEventListener('click', (e) => { const f = e.target.closest('[data-f]')?.dataset.f; if (!f) return; s.close(); if (f === 'stop') setFocus(this, 0); });
   }
 
   currentTocTitle(loc) {
@@ -1126,7 +1175,7 @@ class Reader {
             <button class="icon-btn sm" data-del="${a.id}" aria-label="Remove">${icon('trash')}</button>
           </span>
         </li>`).join('')}</ul>
-        <div class="row-end"><button class="btn ghost sm" data-export="copy">${icon('copy')}Copy all as text</button><button class="btn ghost sm" data-export="md">${icon('download')}Save as Markdown</button></div>`
+        <div class="row-end">${this.doc.kind === 'paged' ? `<button class="btn ghost sm" data-export="pdf">${icon('download')}PDF with these notes</button>` : ''}<button class="btn ghost sm" data-export="copy">${icon('copy')}Copy all as text</button><button class="btn ghost sm" data-export="md">${icon('download')}Save as Markdown</button></div>`
       : `<div class="empty-mini">${icon('marker')}<p>${filter === 'bookmark' ? 'No bookmarks yet. Tap the ribbon at the top to mark a page.' : filter === 'pin' ? 'No pins yet. Choose Pin note, then tap the page.' : 'Select any text to highlight it. Your highlights, notes and pins collect here.'}</p></div>`}`;
     body.onclick = async (e) => {
       const f = e.target.closest('[data-filter]')?.dataset.filter;
@@ -1140,6 +1189,7 @@ class Reader {
       if (share) { const a = this.anns.find((x) => x.id === share); quoteSheet({ text: a.text, color: a.color, book: this.book }); }
       if (edit) this.editNote(this.anns.find((a) => a.id === edit));
       if (del) this.removeAnn(this.anns.find((a) => a.id === del));
+      if (ex === 'pdf') { import('./pdfout.js').then((m) => m.savePdf(this.book)); return; }
       if (ex) {
         const md = exportMarkdown(this.book, this.anns, label);
         if (ex === 'copy') { await copyText(md); toast('Notes copied'); }
@@ -1217,8 +1267,7 @@ class Reader {
   }
 
   renderSearch(body) {
-    const canSearch = this.doc.kind === 'reflow' || this.doc.type === 'pdf';
-    if (!canSearch) { body.innerHTML = '<p class="empty-line">Comics and pictures have no text to search.</p>'; return; }
+    if (!hasText(this.doc)) { body.innerHTML = '<p class="empty-line">These pages are pictures. Choose Get text in the toolbar and read all pages; then you can search them here.</p>'; return; }
     body.innerHTML = `<form class="search-form"><input type="search" placeholder="Find words in this book" value="${esc(this.lastQuery || '')}" enterkeyhint="search" aria-label="Search text"><button class="btn solid sm">Find</button></form><p class="search-status muted small"></p><ul class="results"></ul>`;
     const form = body.querySelector('form');
     const input = form.querySelector('input');
@@ -1302,8 +1351,11 @@ class Reader {
         <input type="range" min="0" max="60" step="1" value="${s.warmth}" data-range="warmth" aria-label="Warm light">
         <label class="lbl">Dim the page <output data-out="dim">${s.dim}%</output></label>
         <input type="range" min="0" max="60" step="1" value="${s.dim}" data-range="dim" aria-label="Dim">
+        <label class="lbl">Reading timer</label>
+        ${seg('focus', this.focus && !this.focus.rest ? this.focus.min : 0, [[0, 'Off'], [15, '15 min'], [25, '25 min'], [45, '45 min'], [60, '1 h']])}
+        <label class="switch"><input type="checkbox" data-check="recap" ${s.recap ? 'checked' : ''}><span>After a day away, show where I was</span></label>
       </div>
-      ${(this.doc.kind === 'reflow' || this.doc.type === 'pdf') ? `
+      ${hasText(this.doc) ? `
       <div class="set-group">
         <h3>Listen</h3>
         <label class="lbl">Speed <output data-out="ttsRate">${(s.ttsRate || 1).toFixed(1)}×</output></label>
@@ -1341,6 +1393,7 @@ class Reader {
       if (key === 'readerTheme') { await setSettings({ readerTheme: val }); this.applyReaderTheme(); }
       else if (['font', 'lineHeight', 'margins'].includes(key)) { await setSettings({ [key]: val }); this.engine.setOptions({ typography: state.settings }); }
       else if (key === 'auto') this.setAutoTurn(+val);
+      else if (key === 'focus') { setFocus(this, +val); if (+val) toast(`Reading timer set to ${val === '60' ? 'an hour' : `${val} minutes`}`); }
       else if (key === 'layout') { saveView({ layout: val }); this.engine.setOptions({ layout: val }); }
       else if (key === 'spread') { saveView({ spread: val }); this.engine.setOptions({ spread: val }); }
       else if (key === 'fit') { saveView({ fit: val }); this.engine.setOptions({ fit: val }); }
@@ -1415,7 +1468,7 @@ class Reader {
     this.autoLeft = sec;
     if (!sec) return;
     this.autoT = setInterval(() => {
-      const busy = document.visibilityState !== 'visible' || this.speaking || this.speed || this.tool === 'draw' || document.querySelector('.sheet-wrap') || !$('.r-pop', this.el).hidden || this.wordCardOpen() || this.scrubbing;
+      const busy = document.visibilityState !== 'visible' || this.speaking || this.speed || this.focus?.rest || this.tool === 'draw' || document.querySelector('.sheet-wrap') || !$('.r-pop', this.el).hidden || this.wordCardOpen() || this.scrubbing;
       if (busy || --this.autoLeft > 0) return;
       this.autoLeft = sec;
       if (this.engine?.atEnd && this.engine.progress >= 0.985) { this.setAutoTurn(0); return; }
@@ -1469,6 +1522,8 @@ class Reader {
     stopAmbient(1.2);
     clearInterval(this.clock);
     clearInterval(this.autoT);
+    clearInterval(this.focusT);
+    this.ocrJob?.stop();
     this.flushClock?.();
     this.saveProgress.flush?.(this.engine?.location, this.engine?.progress ?? this.book.progress);
     document.removeEventListener('keydown', this.onKey);

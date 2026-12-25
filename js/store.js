@@ -22,7 +22,9 @@ export const DEFAULT_SETTINGS = {
   highlightColor: 'yellow',
   penColor: 'blue',         // black | red | blue | green | marker
   penSize: 1,               // 0 thin, 1 medium, 2 thick
-  speedWpm: 300,            // speed reading, 100..800
+  speedWpm: 300,
+  ocrLang: 'eng', // text from pictures: eng, hin or eng+hin
+  recap: true, // after a day away, show the lines just before the page,            // speed reading, 100..800
   meaningLang: 'hi',
   tapZones: true,
   warmth: 0,                // 0..60 warm night filter
@@ -101,7 +103,7 @@ export async function removeBook(id) {
   const b = getBook(id);
   if (!b) return;
   state.books = state.books.filter((x) => x.id !== id);
-  await Promise.all([db.del('books', id), db.del('files', id), db.del('covers', id)]);
+  await Promise.all([db.del('books', id), db.del('files', id), db.del('covers', id), db.del('kv', `ocr:${id}`)]);
   const anns = await db.byIndex('annotations', 'bookId', id);
   for (const a of anns) await db.del('annotations', a.id);
   emit('books');

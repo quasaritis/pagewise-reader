@@ -2,6 +2,7 @@
 // Two layouts: "paged" (one page or a two-page spread, with a real page-turn) and "scroll" (continuous, webtoon style).
 import { clamp, reducedMotion } from './util.js';
 import { paintInk } from './ink.js';
+import { ocrLayer, hasText } from './ocr.js';
 
 const DPR = () => Math.min(window.devicePixelRatio || 1, 2);
 const MAX_PIXELS = 12e6;
@@ -231,6 +232,7 @@ export class PagedEngine {
       ink.replaceChildren(img);
     }
     el.classList.add('ready');
+    this.textOver(el, i);
     if (this.trim) {
       const c = this.crop, wide = widen(c, inkBox(ink.firstElementChild));
       if (wide.t < c.t || wide.r < c.r || wide.b < c.b || wide.l < c.l) {
@@ -243,6 +245,20 @@ export class PagedEngine {
     }
     this.paintAnnotations(el);
     this.host.onRendered?.(el, i);
+  }
+
+  // A picture whose words were read (see ocr.js) gets them laid over it.
+  textOver(el, i) {
+    const lines = this.doc.ocr?.[i];
+    if (!lines?.length || (this.doc.type === 'pdf' && this.textCache.get(i)?.items.some((x) => x.str.trim()))) return;
+    el.querySelector('.textLayer')?.remove();
+    const tl = ocrLayer(lines, parseFloat(el.style.width), parseFloat(el.style.height));
+    el.appendChild(tl);
+    if (this.searchQuery) markSearch(tl, this.searchQuery);
+  }
+  refreshText(i) {
+    const all = [...this.stage.querySelectorAll('.pv-page'), ...[...this.cache.values()].flatMap((w) => [...w.children])];
+    for (const el of new Set(all)) if (+el.dataset.page === i && el.classList.contains('ready')) this.textOver(el, i);
   }
 
   /* ---------- paged layout ---------- */
@@ -589,8 +605,7 @@ export class PagedEngine {
   }
 
   async pageText(i) {
-    if (this.doc.type !== 'pdf') return '';
-    return this.doc.text(i);
+    return hasText(this.doc) ? this.doc.text(i) : '';
   }
 
   async visibleText() {
@@ -602,7 +617,7 @@ export class PagedEngine {
   /* ---------- search ---------- */
   async search(q, onResult, signal) {
     this.searchQuery = q;
-    if (this.doc.type !== 'pdf' || !q) return;
+    if (!hasText(this.doc) || !q) return;
     const needle = q.toLowerCase();
     for (let i = 0; i < this.count; i++) {
       if (signal?.aborted) return;

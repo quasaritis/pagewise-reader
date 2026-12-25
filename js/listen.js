@@ -356,7 +356,7 @@ class PageSource {
   // The selectable text on the page differs from the page text only in spaces, so match by counting letters.
   onPage(page, a, b) {
     const tl = this.e.stage.querySelector(`.pv-page[data-page="${page}"] .textLayer`);
-    const raw = this.e.doc.type === 'pdf' ? this.texts?.get(page) : '';
+    const raw = this.texts?.get(page);
     if (!tl || !raw) return null;
     const from = raw.slice(0, a).replace(/\s/g, '').length;
     const to = from + raw.slice(a, b).replace(/\s/g, '').length;

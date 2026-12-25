@@ -284,6 +284,7 @@ export async function openDetails(id, nav) {
       ${b.progress && b.status !== 'finished' ? `<button data-d="reset">${icon('undo')}Reset progress</button>` : ''}
       <button data-d="edit">${icon('edit')}Edit title and author</button>
       <label>${icon('upload')}Change cover picture<input type="file" accept="image/*" hidden data-cover></label>
+      ${b.hasFile && b.kind === 'paged' ? `<button data-d="pdf">${icon('note')}${b.format === 'pdf' ? 'Save a PDF with my notes in it' : 'Save as a PDF'}</button>` : ''}
       ${b.hasFile ? `<button data-d="save">${icon('download')}Save a copy of the file</button>` : b.remoteFile ? `<button data-d="fetch">${icon('cloudDown')}Download to this device</button>` : ''}
       <button class="danger" data-d="delete">${icon('trash')}Remove from library</button>
     </div>` });
@@ -319,6 +320,7 @@ export async function openDetails(id, nav) {
       const f = await getFile(id);
       if (f) download(f, `${b.title.replace(/[\\/:*?"<>|]+/g, '').trim() || 'book'}.${b.ext && b.ext !== 'images' ? b.ext : 'cbz'}`);
     }
+    if (d === 'pdf') { s.close(); import('./pdfout.js').then((m) => m.savePdf(b)); }
     if (d === 'fetch') {
       s.close();
       try { await ensureBookFile(b); toast('Downloaded to this device'); } catch (err) { toast(err.message, { tone: 'error' }); }
@@ -359,6 +361,7 @@ function addSheet(nav) {
   const s = sheet({ title: 'Add to your library', body: `<div class="act-list add-list">
     <button data-import="file">${icon('upload')}<span>Books, comics or pictures<small>PDF, EPUB, CBZ, CBR, ZIP, TXT and more</small></span></button>
     <button data-import="folder">${icon('folder')}<span>A folder of pages<small>Its pictures become one book</small></span></button>
+    <button data-a="scan">${icon('camera')}<span>Scan paper pages<small>Take pictures of a book or notes; they come out flat and clean</small></span></button>
     <button data-a="paste">${icon('edit')}<span>Paste text<small>An article, notes or a story, read like a book</small></span></button>
     <button data-a="free">${icon('compass')}<span>Find free books<small>Classics you can keep</small></span></button>
   </div>` });
@@ -368,6 +371,7 @@ function addSheet(nav) {
     if (!b) return;
     s.close();
     if (b.dataset.a === 'free') nav('discover');
+    if (b.dataset.a === 'scan') setTimeout(() => import('./scan.js').then((m) => m.scanPages(importFolder)), 240);
     if (b.dataset.a === 'paste') setTimeout(pasteSheet, 240);
   });
 }
